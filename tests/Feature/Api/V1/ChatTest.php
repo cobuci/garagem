@@ -54,6 +54,11 @@ it('uses the configured provider and optional text model for the chat agent', fu
         ->and($agent->model())->toBe('gemini-3.6-flash');
 });
 
+it('defaults the chat agent to Gemini 3.6 Flash', function () {
+    expect(config('ai.agents.garagem.provider'))->toBe('gemini')
+        ->and(config('ai.agents.garagem.model'))->toBe('gemini-3.6-flash');
+});
+
 it('uses the selected provider default when no text model override is configured', function () {
     config([
         'ai.agents.garagem.provider' => 'gemini',
