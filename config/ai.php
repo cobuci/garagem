@@ -25,7 +25,7 @@ return [
         'garagem' => [
             'provider'         => env('GARAGEM_AGENT_PROVIDER', 'gemini'),
             'model'            => env('GARAGEM_AGENT_MODEL', 'gemini-3.6-flash'),
-            'context_messages' => env('GARAGEM_AGENT_CONTEXT_MESSAGES', 100),
+            'context_messages' => env('GARAGEM_AGENT_CONTEXT_MESSAGES', 24),
         ],
     ],
 

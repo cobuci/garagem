@@ -25,7 +25,7 @@ class ProductInsights implements Tool
             'product'     => $schema->string()->description('Parte do nome, marca ou UPC do produto.'),
             'stock_below' => $schema->integer()->min(0)->max(100000)->description('Limite máximo de estoque para a consulta de estoque baixo; padrão 5.'),
             'days'        => $schema->integer()->min(0)->max(3650)->description('Incluir vencidos e produtos que vencem dentro deste número de dias; padrão 30.'),
-            'limit'       => $schema->integer()->min(1)->max(50)->description('Máximo de resultados; padrão 20.'),
+            'limit'       => $schema->integer()->min(1)->max(50)->description('Máximo de resultados; padrão 10.'),
         ];
     }
 
@@ -44,7 +44,7 @@ class ProductInsights implements Tool
         }
 
         $args = $validator->validated();
-        $limit = (int) ($args['limit'] ?? 20);
+        $limit = (int) ($args['limit'] ?? 10);
         $query = DB::connection('chat_reader')->table('products')->whereNull('deleted_at');
 
         if ($args['query'] === 'low_stock') {

@@ -15,26 +15,26 @@ class SalesAnalytics implements Tool
 {
     public function description(): string
     {
-        return 'Analisa vendas pagas somente para leitura: totais e lucro bruto estimado por período, comparação mensal (mês/ano ou mês do ano ao longo dos anos), produtos mais vendidos, clientes por valor comprado e meios de pagamento. Use para tendências, rankings e perguntas de desempenho. Valores monetários retornam em centavos de BRL.';
+        return 'Analisa dados comerciais somente para leitura: totais e lucro bruto estimado por período, comparação mensal (mês/ano ou mês do ano ao longo dos anos), produtos mais vendidos, clientes por valor comprado e meios de pagamento. sales_by_product considera vendas pagas. Para quantidades por produto incluindo vendas pagas, pendentes, canceladas e cortesias (vendas com is_gift), use product_units_by_status. Essa consulta separa cada grupo e informa também o total ativo (pagas + pendentes + cortesias, sem canceladas). Use para tendências, rankings e perguntas de desempenho. Valores monetários retornam em centavos de BRL.';
     }
 
     public function schema(JsonSchema $schema): array
     {
         return [
-            'query'      => $schema->string()->enum(['summary', 'sales_by_month', 'sales_by_product', 'sales_by_customer', 'sales_by_payment'])->required(),
+            'query'      => $schema->string()->enum(['summary', 'sales_by_month', 'sales_by_product', 'product_units_by_status', 'sales_by_customer', 'sales_by_payment'])->required(),
             'start_date' => $schema->string()->description('Início inclusivo no formato YYYY-MM-DD; omitido significa todo o histórico.'),
             'end_date'   => $schema->string()->description('Fim inclusivo no formato YYYY-MM-DD; omitido significa todo o histórico.'),
             'group_by'   => $schema->string()->enum(['month_year', 'month_of_year'])->description('Use month_year para comparar cada mês/ano ou month_of_year para agregar o mesmo mês entre os anos.'),
             'search'     => $schema->string()->description('Parte do nome do produto ou cliente para filtrar rankings.'),
             'order_by'   => $schema->string()->enum(['value', 'quantity', 'orders'])->description('Critério de ordenação para rankings mensais.'),
-            'limit'      => $schema->integer()->min(1)->max(50)->description('Máximo de linhas para rankings; padrão 20.'),
+            'limit'      => $schema->integer()->min(1)->max(50)->description('Máximo de linhas para rankings; padrão 10.'),
         ];
     }
 
     public function handle(Request $request): string
     {
         $validator = Validator::make($request->all(), [
-            'query'      => 'required|in:summary,sales_by_month,sales_by_product,sales_by_customer,sales_by_payment',
+            'query'      => 'required|in:summary,sales_by_month,sales_by_product,product_units_by_status,sales_by_customer,sales_by_payment',
             'start_date' => 'sometimes|required_with:end_date|date_format:Y-m-d',
             'end_date'   => 'sometimes|required_with:start_date|date_format:Y-m-d|after_or_equal:start_date',
             'group_by'   => 'sometimes|in:month_year,month_of_year',
@@ -49,7 +49,7 @@ class SalesAnalytics implements Tool
 
         $args = $validator->validated();
         $db = DB::connection('chat_reader');
-        $limit = (int) ($args['limit'] ?? 20);
+        $limit = (int) ($args['limit'] ?? 10);
 
         if ($args['query'] === 'summary') {
             $paid = $this->sales($args)->where('status', 'paid');
@@ -106,6 +106,48 @@ class SalesAnalytics implements Tool
             ])->values();
 
             return $this->json(['period' => $this->period($args), 'sorted_by' => 'unidades vendidas', 'products' => $products]);
+        }
+
+        if ($args['query'] === 'product_units_by_status') {
+            $rows = $db->table('sale_items')
+                ->join('sales', 'sales.id', '=', 'sale_items.sale_id')
+                ->join('products', 'products.id', '=', 'sale_items.product_id')
+                ->when(isset($args['start_date']), fn (Builder $query) => $this->applyPeriod($query, $args))
+                ->when(isset($args['search']), fn (Builder $query) => $query->whereLike('products.name', '%' . $args['search'] . '%'))
+                ->selectRaw('products.id AS product_id, products.name AS product, '
+                    . 'SUM(CASE WHEN sales.status = \'paid\' AND sales.is_gift = 0 THEN sale_items.quantity ELSE 0 END) AS paid_units, '
+                    . 'SUM(CASE WHEN sales.status = \'pending\' AND sales.is_gift = 0 THEN sale_items.quantity ELSE 0 END) AS pending_units, '
+                    . 'SUM(CASE WHEN sales.is_gift = 1 AND sales.status <> \'cancelled\' THEN sale_items.quantity ELSE 0 END) AS gift_units, '
+                    . 'SUM(CASE WHEN sales.status = \'cancelled\' THEN sale_items.quantity ELSE 0 END) AS cancelled_units, '
+                    . 'COUNT(DISTINCT CASE WHEN sales.status = \'paid\' AND sales.is_gift = 0 THEN sales.id END) AS paid_orders, '
+                    . 'COUNT(DISTINCT CASE WHEN sales.status = \'pending\' AND sales.is_gift = 0 THEN sales.id END) AS pending_orders, '
+                    . 'COUNT(DISTINCT CASE WHEN sales.is_gift = 1 AND sales.status <> \'cancelled\' THEN sales.id END) AS gift_orders, '
+                    . 'COUNT(DISTINCT CASE WHEN sales.status = \'cancelled\' THEN sales.id END) AS cancelled_orders')
+                ->groupBy('products.id', 'products.name')
+                ->orderByRaw('SUM(CASE WHEN sales.status IN (?, ?) AND sales.is_gift = 0 OR sales.is_gift = 1 AND sales.status <> ? THEN sale_items.quantity ELSE 0 END) DESC', ['paid', 'pending', 'cancelled'])
+                ->orderBy('products.name')->limit($limit)->get();
+
+            $products = $rows->map(fn ($row): array => [
+                'product_id'      => (int) $row->product_id,
+                'product'         => $row->product,
+                'paid_units'      => (int) $row->paid_units,
+                'pending_units'   => (int) $row->pending_units,
+                'gift_units'      => (int) $row->gift_units,
+                'cancelled_units' => (int) $row->cancelled_units,
+                'active_units'    => (int) $row->paid_units + (int) $row->pending_units + (int) $row->gift_units,
+                'orders'          => [
+                    'paid'      => (int) $row->paid_orders,
+                    'pending'   => (int) $row->pending_orders,
+                    'gift'      => (int) $row->gift_orders,
+                    'cancelled' => (int) $row->cancelled_orders,
+                ],
+            ])->values();
+
+            return $this->json([
+                'period'     => $this->period($args),
+                'definition' => 'Total ativo = vendas pagas + pendentes + cortesias; canceladas ficam separadas e não entram no total ativo.',
+                'products'   => $products,
+            ]);
         }
 
         if ($args['query'] === 'sales_by_customer') {
@@ -181,7 +223,7 @@ class SalesAnalytics implements Tool
             'orders'   => 'orders',
             default    => 'net_cents',
         };
-        $rows = $rows->sortByDesc($sortBy)->take((int) ($args['limit'] ?? 20))->values();
+        $rows = $rows->sortByDesc($sortBy)->take((int) ($args['limit'] ?? 10))->values();
 
         return $this->json([
             'period'    => $this->period($args),
