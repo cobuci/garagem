@@ -1,0 +1,84 @@
+<?php
+
+namespace App\Http\Controllers\Api\V1;
+
+use App\Ai\Agents\GaragemAssistant;
+use App\Http\Controllers\Controller;
+use Illuminate\Contracts\Cache\LockTimeoutException;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+use Laravel\Ai\Models\Conversation;
+use Throwable;
+
+class ChatController extends Controller
+{
+    private function owned(Request $request): Builder
+    {
+        return Conversation::query()->where('participant_type', $request->user()->getMorphClass())->where('participant_id', $request->user()->id);
+    }
+
+    public function index(Request $request): JsonResponse
+    {
+        return response()->json($this->owned($request)->orderByDesc('updated_at')->orderByDesc('id')->simplePaginate(30, ['id', 'title', 'updated_at']));
+    }
+
+    public function show(Request $request, string $id): JsonResponse
+    {
+        $conversation = $this->owned($request)->findOrFail($id);
+
+        return response()->json($conversation->messages()->orderByDesc('id')->simplePaginate(50, ['id', 'role', 'content']));
+    }
+
+    public function send(Request $request, string $id): JsonResponse
+    {
+        $data = $request->validate(['content' => 'required|string|max:4000', 'request_key' => 'required|alpha_num:ascii|min:16|max:36']);
+        $user = $request->user();
+
+        try {
+            return Cache::lock('chat:conversation:' . hash('sha256', $id), 600)->block(5, function () use ($request, $id, $data, $user): JsonResponse {
+                $createdConversation = false;
+                $conversation = DB::transaction(function () use ($request, $id, $data, $user, &$createdConversation): Conversation {
+                    $candidate = Conversation::query()->firstOrCreate(['id' => $id], [
+                        'participant_type' => $user->getMorphClass(), 'participant_id' => $user->id, 'title' => Str::limit($data['content'], 70),
+                    ]);
+                    $createdConversation = $candidate->wasRecentlyCreated;
+
+                    return $this->owned($request)->findOrFail($id);
+                });
+                $turn = $conversation->messages()->where('request_key', $data['request_key']);
+
+                if ((clone $turn)->exists()) {
+                    abort_unless((clone $turn)->where('role', 'user')->value('content') === $data['content'], 409);
+                } else {
+                    $lastMessageId = $conversation->messages()->orderByDesc('id')->value('id');
+
+                    try {
+                        GaragemAssistant::make()->continue($id, $user)->prompt($data['content'], timeout: 45);
+                    } catch (Throwable $error) {
+                        $conversation->messages()
+                            ->when($lastMessageId, fn (Builder $query) => $query->where('id', '>', $lastMessageId))
+                            ->delete();
+                        if ($createdConversation) {
+                            $conversation->delete();
+                        }
+                        report($error);
+                        abort(503, 'Assistente temporariamente indisponível.');
+                    }
+
+                    $newMessageIds = $conversation->messages()
+                        ->when($lastMessageId, fn (Builder $query) => $query->where('id', '>', $lastMessageId))
+                        ->orderBy('id')->pluck('id');
+                    $conversation->messages()->whereIn('id', $newMessageIds)->update(['request_key' => $data['request_key']]);
+                }
+
+                return response()->json(['data' => $turn->orderBy('id')->get(['id', 'role', 'content'])]);
+            });
+        } catch (LockTimeoutException) {
+            return response()->json(['message' => 'Esta conversa já está processando outra pergunta. Tente novamente.'], 409);
+        }
+    }
+}

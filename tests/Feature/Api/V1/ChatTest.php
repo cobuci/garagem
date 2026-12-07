@@ -1,0 +1,370 @@
+<?php
+
+use App\Ai\Agents\GaragemAssistant;
+use App\Ai\Tools\CommercialSummary;
+use App\Ai\Tools\CustomerInsights;
+use App\Ai\Tools\ProductInsights;
+use App\Ai\Tools\SalesAnalytics;
+use App\Models\Customer;
+use App\Models\Product;
+use App\Models\Sale;
+use App\Models\SaleItem;
+use App\Models\User;
+use Illuminate\Support\Str;
+use Laravel\Ai\Models\Conversation;
+use Laravel\Ai\Models\ConversationMessage;
+use Laravel\Ai\Tools\Request as ToolRequest;
+
+beforeEach(function () {
+    $this->url = '/api/v1/chat/0123456789abcdef';
+    $this->payload = ['content' => 'Vendas ontem?', 'request_key' => '1234567890abcdef'];
+});
+
+it('requires login for all chat operations', function () {
+    $this->getJson('/api/v1/chat')->assertUnauthorized();
+    $this->getJson($this->url)->assertUnauthorized();
+    $this->postJson($this->url, $this->payload)->assertUnauthorized();
+});
+
+it('instructs the agent to format answers for quick reading', function () {
+    $instructions = app(GaragemAssistant::class)->instructions();
+
+    expect($instructions)
+        ->toContain('respostas claras e escaneáveis em Markdown')
+        ->toContain('no máximo dois destaques curtos')
+        ->toContain('Nunca coloque uma frase inteira')
+        ->toContain('tabelas compactas quando comparar')
+        ->toContain('Não use tabela para uma resposta simples')
+        ->toContain('use sempre DD-MM-YYYY')
+        ->toContain('Nunca mostre códigos internos de enum')
+        ->toContain('Responda sempre em português do Brasil')
+        ->toContain('query=latest_sale')
+        ->toContain('group_by=month_year');
+});
+
+it('uses the configured provider and optional text model for the chat agent', function () {
+    config([
+        'ai.agents.garagem.provider' => 'gemini',
+        'ai.agents.garagem.model'    => 'gemini-3.6-flash',
+    ]);
+
+    $agent = app(GaragemAssistant::class);
+
+    expect($agent->provider())->toBe('gemini')
+        ->and($agent->model())->toBe('gemini-3.6-flash');
+});
+
+it('defaults the chat agent to Gemini 3.6 Flash', function () {
+    expect(config('ai.agents.garagem.provider'))->toBe('gemini')
+        ->and(config('ai.agents.garagem.model'))->toBe('gemini-3.6-flash');
+});
+
+it('uses the selected provider default when no text model override is configured', function () {
+    config([
+        'ai.agents.garagem.provider' => 'gemini',
+        'ai.agents.garagem.model'    => null,
+    ]);
+
+    $agent = app(GaragemAssistant::class);
+
+    expect($agent->provider())->toBe('gemini')
+        ->and($agent->model())->toBeNull();
+});
+
+it('stores a private exchange once and resumes the conversation', function () {
+    GaragemAssistant::fake(['Primeira resposta', 'Segunda resposta']);
+    $this->actingAs(User::factory()->create(), 'sanctum');
+    $this->postJson($this->url, $this->payload)->assertOk()->assertJsonPath('data.1.content', 'Primeira resposta');
+    $this->postJson($this->url, $this->payload)->assertOk()->assertJsonCount(2, 'data');
+    $this->postJson($this->url, ['content' => 'Outra pergunta'] + $this->payload)->assertConflict();
+    $this->postJson($this->url, ['content' => 'E hoje?', 'request_key' => 'abcdefghijklmnop'])->assertOk()->assertJsonPath('data.1.content', 'Segunda resposta');
+    $this->getJson($this->url)->assertOk()->assertJsonCount(4, 'data');
+    $this->getJson('/api/v1/chat')->assertOk()->assertJsonCount(1, 'data');
+    $this->actingAs(User::factory()->create(), 'sanctum');
+    $this->getJson('/api/v1/chat')->assertJsonCount(0, 'data');
+    $this->getJson($this->url)->assertNotFound();
+    $this->postJson($this->url, $this->payload)->assertNotFound();
+});
+
+it('loads the latest 50 conversation messages first and older messages on the next page', function () {
+    $user = User::factory()->create();
+    $this->actingAs($user, 'sanctum');
+    $conversation = Conversation::create([
+        'id'               => '0123456789abcdef',
+        'participant_type' => $user->getMorphClass(),
+        'participant_id'   => $user->id,
+        'title'            => 'Histórico extenso',
+    ]);
+
+    foreach (range(0, 54) as $index) {
+        $messageTime = now()->addSeconds($index);
+        ConversationMessage::create([
+            'id'               => (string) Str::uuid7($messageTime),
+            'conversation_id'  => $conversation->id,
+            'participant_type' => $user->getMorphClass(),
+            'participant_id'   => $user->id,
+            'agent'            => GaragemAssistant::class,
+            'role'             => $index % 2 === 0 ? 'user' : 'assistant',
+            'content'          => "Mensagem {$index}",
+            'attachments'      => [],
+            'tool_calls'       => [],
+            'tool_results'     => [],
+            'usage'            => [],
+            'meta'             => [],
+        ]);
+    }
+
+    $latestPage = $this->getJson($this->url);
+    $olderPage = $this->getJson($this->url . '?page=2');
+
+    $latestPage->assertOk()->assertJsonCount(50, 'data')->assertJsonPath('data.0.content', 'Mensagem 54');
+    $olderPage->assertOk()->assertJsonCount(5, 'data')->assertJsonPath('data.0.content', 'Mensagem 4')->assertJsonPath('data.4.content', 'Mensagem 0');
+});
+
+it('validates input and rolls back unavailable provider turns', function () {
+    $this->actingAs(User::factory()->create(), 'sanctum');
+    $this->postJson($this->url, [])->assertUnprocessable();
+    GaragemAssistant::fake(fn () => throw new RuntimeException('unavailable'));
+    $this->postJson($this->url, $this->payload)->assertServiceUnavailable();
+    $this->getJson('/api/v1/chat')->assertJsonCount(0, 'data');
+    $this->assertDatabaseCount('agent_conversation_messages', 0);
+});
+
+it('summarizes only matching commercial data', function () {
+    // Share the test transaction so the tool can see the factories.
+    app('db')->extend('chat_fixture', fn () => DB::connection());
+    config(['database.connections.chat_reader' => ['driver' => 'chat_fixture']]);
+    $tool = new CommercialSummary;
+    $query = fn (array $args) => json_decode($tool->handle(new ToolRequest($args)), true);
+    Sale::factory()->create(['status' => 'pending', 'net_amount' => 12.34]);
+    Sale::factory()->create(['status' => 'cancelled', 'net_amount' => 20]);
+    expect($query(['query' => 'receivables'])['pending_cents'])->toBe(1234);
+    expect($query(['query' => 'sales', 'start_date' => today()->toDateString(), 'end_date' => today()->toDateString()])['pending_cents'])->toBe(1234);
+    expect($query(['query' => 'sales', 'start_date' => '2000-01-01', 'end_date' => '2000-01-01'])['pending_cents'])->toBe(0);
+    Product::factory()->create(['name' => 'Teste Estoque', 'stock_quantity' => 2]);
+    expect($query(['query' => 'inventory', 'product' => 'Teste Estoque'])['products'][0]['stock'])->toBe(2);
+    expect($tool->handle(new ToolRequest(['query' => 'sales'])))->toContain('inválidos');
+});
+
+it('returns the most recent non-cancelled sale with its items', function () {
+    app('db')->extend('chat_fixture', fn () => DB::connection());
+    config(['database.connections.chat_reader' => ['driver' => 'chat_fixture']]);
+
+    $product = Product::factory()->create(['name' => 'Café especial']);
+    $older = Sale::factory()->create(['status' => 'pending', 'created_at' => now()->subDays(2)]);
+    $latest = Sale::factory()->create([
+        'status'         => 'paid',
+        'payment_method' => 'pix',
+        'created_at'     => '2026-12-05 18:56:32',
+        'net_amount'     => 45.90,
+    ]);
+    Sale::factory()->create(['status' => 'cancelled', 'created_at' => now()]);
+    SaleItem::factory()->create([
+        'sale_id'    => $latest->id,
+        'product_id' => $product->id,
+        'quantity'   => 2,
+        'unit_price' => 25,
+        'subtotal'   => 50,
+    ]);
+
+    $result = json_decode((new CommercialSummary)->handle(new ToolRequest(['query' => 'latest_sale'])), true);
+
+    expect($result['found'])->toBeTrue()
+        ->and($result['sale']['id'])->toBe($latest->id)
+        ->and($result['sale']['id'])->not->toBe($older->id)
+        ->and($result['sale']['net_cents'])->toBe(4590)
+        ->and($result['sale']['date'])->toBe('05-12-2026 18:56')
+        ->and($result['sale']['status'])->toBe('Paga')
+        ->and($result['sale']['payment_method'])->toBe('Pix')
+        ->and($result['sale']['items'])->toContain([
+            'product'          => 'Café especial',
+            'quantity'         => 2,
+            'unit_price_cents' => 2500,
+            'subtotal_cents'   => 5000,
+        ]);
+});
+
+it('reports when no non-cancelled sale exists', function () {
+    app('db')->extend('chat_fixture', fn () => DB::connection());
+    config(['database.connections.chat_reader' => ['driver' => 'chat_fixture']]);
+    Sale::factory()->create(['status' => 'cancelled']);
+
+    expect(json_decode((new CommercialSummary)->handle(new ToolRequest(['query' => 'latest_sale'])), true))
+        ->toBe(['found' => false]);
+});
+
+it('compares sales by calendar month across years and returns the ranking metric', function () {
+    app('db')->extend('chat_fixture', fn () => DB::connection());
+    config(['database.connections.chat_reader' => ['driver' => 'chat_fixture']]);
+
+    Sale::factory()->create(['status' => 'paid', 'net_amount' => 150, 'created_at' => '2024-11-10 12:00:00']);
+    Sale::factory()->create(['status' => 'paid', 'net_amount' => 100, 'created_at' => '2025-11-10 12:00:00']);
+    Sale::factory()->create(['status' => 'paid', 'net_amount' => 200, 'created_at' => '2025-12-10 12:00:00']);
+
+    $result = json_decode((new SalesAnalytics)->handle(new ToolRequest([
+        'query'    => 'sales_by_month',
+        'group_by' => 'month_of_year',
+        'order_by' => 'value',
+    ])), true);
+
+    $invalid = (new SalesAnalytics)->handle(new ToolRequest([
+        'query' => 'sales_by_month', 'start_date' => '2025-12-31', 'end_date' => '2025-01-01',
+    ]));
+
+    expect($result['months'][0]['month'])->toBe('Novembro')
+        ->and($result['months'][0]['net_cents'])->toBe(25000)
+        ->and($result['months'][0]['orders'])->toBe(2)
+        ->and($result['group_by'])->toBe('month_of_year')
+        ->and($invalid)->toContain('inválidos');
+
+    $monthYear = json_decode((new SalesAnalytics)->handle(new ToolRequest([
+        'query'      => 'sales_by_month',
+        'group_by'   => 'month_year',
+        'start_date' => '2024-11-01',
+        'end_date'   => '2024-11-30',
+    ])), true);
+
+    expect($monthYear['months'][0]['period'])->toBe('Novembro/2024')
+        ->and($monthYear['period']['start_date'])->toBe('01-11-2024')
+        ->and($monthYear['period']['end_date'])->toBe('30-11-2024');
+});
+
+it('applies the requested limit to monthly sales rankings', function () {
+    app('db')->extend('chat_fixture', fn () => DB::connection());
+    config(['database.connections.chat_reader' => ['driver' => 'chat_fixture']]);
+    Sale::factory()->create(['status' => 'paid', 'net_amount' => 200, 'created_at' => '2025-01-10 12:00:00']);
+    Sale::factory()->create(['status' => 'paid', 'net_amount' => 100, 'created_at' => '2025-02-10 12:00:00']);
+
+    $result = json_decode((new SalesAnalytics)->handle(new ToolRequest([
+        'query'    => 'sales_by_month',
+        'group_by' => 'month_year',
+        'limit'    => 1,
+    ])), true);
+
+    expect($result['months'])->toHaveCount(1)
+        ->and($result['months'][0]['period'])->toBe('Janeiro/2025');
+});
+
+it('provides bounded product details and stock searches', function () {
+    app('db')->extend('chat_fixture', fn () => DB::connection());
+    config(['database.connections.chat_reader' => ['driver' => 'chat_fixture']]);
+    Product::factory()->create(['name' => 'Café do sítio', 'stock_quantity' => 2, 'unit_cost' => 10, 'sale_price' => 20]);
+
+    $result = json_decode((new ProductInsights)->handle(new ToolRequest([
+        'query' => 'search', 'product' => 'Café do sítio',
+    ])), true);
+
+    expect($result['products'])->toHaveCount(1)
+        ->and($result['products'][0]['stock'])->toBe(2)
+        ->and($result['products'][0]['estimated_margin_cents'])->toBe(1000)
+        ->and((new ProductInsights)->handle(new ToolRequest(['query' => 'search', 'limit' => 100])))
+        ->toContain('inválidos');
+});
+
+it('accepts English product query fields and returns localized expiration dates', function () {
+    app('db')->extend('chat_fixture', fn () => DB::connection());
+    config(['database.connections.chat_reader' => ['driver' => 'chat_fixture']]);
+    $expirationDate = today()->addDays(3)->toDateString();
+    Product::factory()->create([
+        'name'            => 'Produto próximo do vencimento',
+        'stock_quantity'  => 1,
+        'expiration_date' => $expirationDate,
+    ]);
+
+    $lowStock = json_decode((new ProductInsights)->handle(new ToolRequest([
+        'query'       => 'low_stock',
+        'stock_below' => 1,
+    ])), true);
+    $expiring = json_decode((new ProductInsights)->handle(new ToolRequest([
+        'query' => 'expiring',
+        'days'  => 5,
+    ])), true);
+
+    expect($lowStock['products'])->toHaveCount(1)
+        ->and($lowStock['products'][0]['stock'])->toBe(1)
+        ->and($expiring['products'][0]['expiration_date'])->toBe(today()->addDays(3)->format('d-m-Y'));
+});
+
+it('uses English analytics parameters and readable payment method labels', function () {
+    app('db')->extend('chat_fixture', fn () => DB::connection());
+    config(['database.connections.chat_reader' => ['driver' => 'chat_fixture']]);
+    Sale::factory()->create([
+        'status'         => 'paid',
+        'payment_method' => 'pix',
+        'net_amount'     => 25,
+        'created_at'     => today()->setTime(12, 0),
+    ]);
+
+    $result = json_decode((new SalesAnalytics)->handle(new ToolRequest([
+        'query'      => 'sales_by_payment',
+        'start_date' => today()->toDateString(),
+        'end_date'   => today()->toDateString(),
+    ])), true);
+
+    expect($result['payment_methods'][0]['payment_method'])->toBe('Pix')
+        ->and($result['payment_methods'][0]['net_cents'])->toBe(2500)
+        ->and($result['period']['start_date'])->toBe(today()->format('d-m-Y'));
+});
+
+it('returns customer purchase insights without exposing contact details', function () {
+    app('db')->extend('chat_fixture', fn () => DB::connection());
+    config(['database.connections.chat_reader' => ['driver' => 'chat_fixture']]);
+    $customer = Customer::factory()->create(['name' => 'Cliente de Teste']);
+    Sale::factory()->create(['customer_id' => $customer->id, 'status' => 'paid', 'net_amount' => 79.90]);
+
+    $result = json_decode((new CustomerInsights)->handle(new ToolRequest([
+        'query' => 'search', 'customer' => 'Cliente de Teste',
+    ])), true);
+    $contact = json_decode((new CustomerInsights)->handle(new ToolRequest([
+        'query' => 'history', 'customer' => 'Cliente de Teste', 'include_contact' => true,
+    ])), true);
+
+    expect($result['customers'])->toHaveCount(1)
+        ->and($result['customers'][0]['name'])->toBe('Cliente de Teste')
+        ->and($result['customers'][0]['paid_orders'])->toBe(1)
+        ->and($result['customers'][0]['total_paid_cents'])->toBe(7990)
+        ->and($result['customers'][0])->not->toHaveKeys(['phone', 'email', 'address'])
+        ->and($contact['contact']['email'])->toBe($customer->email)
+        ->and((new CustomerInsights)->handle(new ToolRequest([
+            'query' => 'search', 'include_contact' => true,
+        ])))->toContain('cliente específico');
+});
+
+it('explains product sales and returns a customers purchase history', function () {
+    app('db')->extend('chat_fixture', fn () => DB::connection());
+    config(['database.connections.chat_reader' => ['driver' => 'chat_fixture']]);
+    $customer = Customer::factory()->create(['name' => 'Marina Compradora']);
+    $product = Product::factory()->create(['name' => 'Chá da Serra']);
+    $sale = Sale::factory()->make([
+        'customer_id' => $customer->id,
+        'status'      => 'paid',
+        'net_amount'  => 45.90,
+        'created_at'  => '2025-06-14 10:00:00',
+    ]);
+    Sale::withoutEvents(fn () => $sale->save());
+    SaleItem::query()->create([
+        'sale_id'    => $sale->id,
+        'product_id' => $product->id,
+        'quantity'   => 2,
+        'unit_price' => 25,
+        'unit_cost'  => 8,
+        'subtotal'   => 50,
+    ]);
+
+    $byProduct = json_decode((new SalesAnalytics)->handle(new ToolRequest([
+        'query' => 'sales_by_product', 'search' => 'Chá da Serra',
+    ])), true);
+    $byCustomer = json_decode((new SalesAnalytics)->handle(new ToolRequest([
+        'query' => 'sales_by_customer', 'search' => 'Marina Compradora',
+    ])), true);
+    $history = json_decode((new CustomerInsights)->handle(new ToolRequest([
+        'query' => 'history', 'customer' => 'Marina Compradora', 'start_date' => '2025-06-01', 'end_date' => '2025-06-30',
+    ])), true);
+
+    expect($byProduct['products'][0]['units_sold'])->toBe(2)
+        ->and($byProduct['products'][0]['subtotal_cents'])->toBe(5000)
+        ->and($byCustomer['customers'][0]['total_paid_cents'])->toBe(4590)
+        ->and($history['found'])->toBeTrue()
+        ->and($history['purchases'])->toHaveCount(1)
+        ->and(collect($history['purchases'][0]['items'])->pluck('product'))->toContain('Chá da Serra');
+});
