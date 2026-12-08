@@ -76,7 +76,7 @@ it('limits agent tool steps and response tokens to control runaway usage', funct
     $tokens = (new ReflectionClass(GaragemAssistant::class))->getAttributes(MaxTokens::class)[0]->newInstance();
 
     expect($steps->value)->toBe(5)
-        ->and($tokens->value)->toBe(1600);
+        ->and($tokens->value)->toBe(3200);
 });
 
 it('defaults the chat agent to Gemini 3.6 Flash', function () {
@@ -202,7 +202,7 @@ it('returns the most recent non-cancelled sale with its items', function () {
     config(['database.connections.chat_reader' => ['driver' => 'chat_fixture']]);
 
     $product = Product::factory()->create(['name' => 'Café especial']);
-    $older = Sale::factory()->create(['status' => 'pending', 'created_at' => now()->subDays(2)]);
+    $older = Sale::factory()->create(['status' => 'pending', 'created_at' => '2026-12-03 18:56:32']);
     $latest = Sale::factory()->create([
         'status'         => 'paid',
         'payment_method' => 'pix',
@@ -414,7 +414,7 @@ it('explains product sales and returns a customers purchase history', function (
 
     expect($byProduct['products'][0]['units_sold'])->toBe(2)
         ->and($byProduct['products'][0]['subtotal_cents'])->toBe(5000)
-        ->and($byCustomer['customers'][0]['total_paid_cents'])->toBe(4590)
+        ->and($byCustomer['customers'][0]['total_sales_cents'])->toBe(4590)
         ->and($history['found'])->toBeTrue()
         ->and($history['purchases'])->toHaveCount(1)
         ->and(collect($history['purchases'][0]['items'])->pluck('product'))->toContain('Chá da Serra');
@@ -452,6 +452,17 @@ it('reports product quantities across paid, pending, gift and cancelled sales', 
         'start_date' => '2026-11-01',
         'end_date'   => '2026-11-30',
     ])), true);
+
+    $ranking = fn (array $filters) => json_decode((new SalesAnalytics)->handle(new ToolRequest([
+        'query' => 'sales_by_product', 'search' => 'Água 20L', 'start_date' => '2026-11-01', 'end_date' => '2026-11-30', ...$filters,
+    ])), true)['products'][0];
+
+    expect($ranking([])['units_sold'])->toBe(107)
+        ->and($ranking([])['average_unit_price_cents'])->toBe(972)
+        ->and($ranking(['status' => 'pending'])['units_sold'])->toBe(12)
+        ->and($ranking(['status' => 'paid'])['units_sold'])->toBe(92)
+        ->and($ranking(['status' => 'cancelled'])['units_sold'])->toBe(7)
+        ->and($ranking(['status' => 'gift'])['subtotal_cents'])->toBe(0);
 
     expect($result['products'])->toHaveCount(1)
         ->and($result['products'][0]['paid_units'])->toBe(92)
