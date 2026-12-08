@@ -15,43 +15,55 @@ class SalesAnalytics implements Tool
 {
     public function description(): string
     {
-        return 'Analisa dados comerciais somente para leitura: totais e lucro bruto estimado por período, comparação mensal (mês/ano ou mês do ano ao longo dos anos), produtos mais vendidos, clientes por valor comprado e meios de pagamento. Rankings e médias incluem todas as vendas ativas por padrão. Use status para um recorte explícito. Para quantidades por produto incluindo vendas pagas, pendentes, canceladas e cortesias (vendas com is_gift), use product_units_by_status. Essa consulta separa cada grupo e informa também o total ativo (pagas + pendentes + cortesias, sem canceladas). Use para tendências, rankings e perguntas de desempenho. Valores monetários retornam em centavos de BRL.';
+        return 'Analyze sales totals, product quantities by status, weighted product prices, customer and payment rankings, monthly trends or individual sale items. Money is in BRL cents.';
     }
 
     public function schema(JsonSchema $schema): array
     {
         return [
-            'query'      => $schema->string()->enum(['summary', 'sales_by_month', 'sales_by_product', 'product_units_by_status', 'sales_by_customer', 'sales_by_payment'])->required(),
-            'start_date' => $schema->string()->description('Início inclusivo no formato YYYY-MM-DD; omitido significa todo o histórico.'),
-            'end_date'   => $schema->string()->description('Fim inclusivo no formato YYYY-MM-DD; omitido significa todo o histórico.'),
-            'status'     => $schema->string()->enum(['paid', 'pending', 'cancelled', 'gift'])->description('Filtro opcional para rankings por produto, cliente, mês ou pagamento.'),
-            'group_by'   => $schema->string()->enum(['month_year', 'month_of_year'])->description('Use month_year para comparar cada mês/ano ou month_of_year para agregar o mesmo mês entre os anos.'),
-            'search'     => $schema->string()->description('Parte do nome do produto ou cliente para filtrar rankings.'),
-            'order_by'   => $schema->string()->enum(['value', 'quantity', 'orders'])->description('Critério de ordenação para rankings mensais.'),
-            'limit'      => $schema->integer()->min(1)->max(50)->description('Máximo de linhas para rankings; padrão 10.'),
+            'query'            => $schema->string()->enum(['summary', 'sales_by_month', 'sales_by_product', 'product_units_by_status', 'sales_by_customer', 'sales_by_payment', 'sale_item_details'])->required(),
+            'sale_id'          => $schema->integer()->min(1)->description('Exact order ID for sale_item_details.'),
+            'page'             => $schema->integer()->min(1)->description('Page of matching transaction items. Starts at 1.'),
+            'price_comparison' => $schema->string()->enum(['gt', 'gte', 'eq', 'lt', 'lte'])->description('Unit price comparison for sale_item_details: strict or inclusive bounds, or equality.'),
+            'unit_price_cents' => $schema->integer()->min(0)->description('Unit price in BRL cents, paired with price_comparison.'),
+            'start_date'       => $schema->string()->description('Inclusive start date in YYYY-MM-DD.'),
+            'end_date'         => $schema->string()->description('Inclusive end date in YYYY-MM-DD.'),
+            'status'           => $schema->string()->enum(['paid', 'pending', 'cancelled', 'gift'])->description('Optional status for rankings or transaction details. Defaults to active sales.'),
+            'group_by'         => $schema->string()->enum(['month_year', 'month_of_year'])->description('Compare individual calendar months or combine the same month across years.'),
+            'search'           => $schema->string()->description('Partial product name, or customer name for customer rankings.'),
+            'order_by'         => $schema->string()->enum(['value', 'quantity', 'orders'])->description('Sort monthly rankings by value, units or orders.'),
+            'limit'            => $schema->integer()->min(1)->max(50)->description('Maximum rows per result. Default 10.'),
         ];
     }
 
     public function handle(Request $request): string
     {
         $validator = Validator::make($request->all(), [
-            'query'      => 'required|in:summary,sales_by_month,sales_by_product,product_units_by_status,sales_by_customer,sales_by_payment',
-            'start_date' => 'sometimes|required_with:end_date|date_format:Y-m-d',
-            'end_date'   => 'sometimes|required_with:start_date|date_format:Y-m-d|after_or_equal:start_date',
-            'status'     => 'sometimes|in:paid,pending,cancelled,gift|prohibited_if:query,summary,product_units_by_status',
-            'group_by'   => 'sometimes|in:month_year,month_of_year',
-            'search'     => 'sometimes|string|max:100',
-            'order_by'   => 'sometimes|in:value,quantity,orders',
-            'limit'      => 'sometimes|integer|min:1|max:50',
+            'query'            => 'required|in:summary,sales_by_month,sales_by_product,product_units_by_status,sales_by_customer,sales_by_payment,sale_item_details',
+            'sale_id'          => 'sometimes|integer|min:1|prohibited_unless:query,sale_item_details',
+            'page'             => 'sometimes|integer|min:1|max:1000000|prohibited_unless:query,sale_item_details',
+            'price_comparison' => 'required_with:unit_price_cents|prohibited_unless:query,sale_item_details|in:gt,gte,eq,lt,lte',
+            'unit_price_cents' => 'required_with:price_comparison|prohibited_unless:query,sale_item_details|integer|min:0',
+            'start_date'       => 'required_with:end_date|date_format:Y-m-d',
+            'end_date'         => 'required_with:start_date|date_format:Y-m-d|after_or_equal:start_date',
+            'status'           => 'sometimes|in:paid,pending,cancelled,gift|prohibited_if:query,summary,product_units_by_status',
+            'group_by'         => 'sometimes|in:month_year,month_of_year',
+            'search'           => 'sometimes|string|max:100',
+            'order_by'         => 'sometimes|in:value,quantity,orders',
+            'limit'            => 'sometimes|integer|min:1|max:50',
         ]);
 
         if ($validator->fails()) {
-            return 'Parâmetros inválidos. Confira a consulta, o período e os filtros.';
+            return 'Invalid query arguments: ' . $validator->errors()->toJson();
         }
 
         $args = $validator->validated();
         $db = DB::connection('chat_reader');
         $limit = (int) ($args['limit'] ?? 10);
+
+        if ($args['query'] === 'sale_item_details') {
+            return $this->saleItemDetails($args, $limit);
+        }
 
         if ($args['query'] === 'summary') {
             $paid = $this->sales($args)->where('status', 'paid')->where('is_gift', false);
@@ -111,7 +123,7 @@ class SalesAnalytics implements Tool
                 'gross_margin_cents'       => (int) $row->gross_margin_cents,
             ])->values();
 
-            return $this->json(['period' => $this->period($args), 'sorted_by' => 'unidades vendidas', 'status' => $args['status'] ?? 'ativas', 'total_units' => (int) ($query->first()->total_units ?? 0), 'has_more' => ($query->first()->matching_products ?? 0) > $limit, 'products' => $products]);
+            return $this->json(['period' => $this->period($args), 'sorted_by' => 'units_sold', 'status' => $args['status'] ?? 'active', 'total_units' => (int) ($query->first()->total_units ?? 0), 'has_more' => ($query->first()->matching_products ?? 0) > $limit, 'products' => $products]);
         }
 
         if ($args['query'] === 'product_units_by_status') {
@@ -151,7 +163,7 @@ class SalesAnalytics implements Tool
 
             return $this->json([
                 'period'     => $this->period($args),
-                'definition' => 'Total ativo = vendas pagas + pendentes + cortesias; canceladas ficam separadas e não entram no total ativo.',
+                'definition' => 'Active units include paid, pending and gift units; cancelled units are separate.',
                 'products'   => $products,
             ]);
         }
@@ -175,7 +187,7 @@ class SalesAnalytics implements Tool
                 'last_purchase'        => ChatPresentation::dateTime($row->last_purchase),
             ])->values();
 
-            return $this->json(['period' => $this->period($args), 'sorted_by' => 'valor das vendas', 'customers' => $customers]);
+            return $this->json(['period' => $this->period($args), 'sorted_by' => 'sales_value', 'customers' => $customers]);
         }
 
         $payments = $this->sales($args)->tap(fn (Builder $q) => $this->filterStatus($q, $args))
@@ -206,8 +218,7 @@ class SalesAnalytics implements Tool
             ->selectRaw("{$group} AS period, SUM(sale_items.quantity) AS units_sold")
             ->groupByRaw($group)->pluck('units_sold', 'period');
 
-        $monthNames = [1 => 'Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
-        $rows = $orders->map(function ($row, $period) use ($args, $monthNames, $quantities): array {
+        $rows = $orders->map(function ($row, $period) use ($args, $quantities): array {
             $result = [
                 'period' => ($args['group_by'] ?? 'month_year') === 'month_year'
                     ? ChatPresentation::monthYear((string) $period)
@@ -219,7 +230,7 @@ class SalesAnalytics implements Tool
                 'discounts_cents' => (int) $row->discounts_cents,
             ];
             if (($args['group_by'] ?? 'month_year') === 'month_of_year') {
-                $result['month'] = $monthNames[(int) $period] ?? $period;
+                $result['month'] = ucfirst(Carbon::create(2000, (int) $period, 1)->locale('pt_BR')->translatedFormat('F'));
             }
 
             return $result;
@@ -236,6 +247,47 @@ class SalesAnalytics implements Tool
             'group_by'  => $args['group_by'] ?? 'month_year',
             'sorted_by' => $sortBy,
             'months'    => $rows,
+        ]);
+    }
+
+    private function saleItemDetails(array $args, int $limit): string
+    {
+        $query = $this->sales($args)
+            ->join('sale_items', 'sale_items.sale_id', '=', 'sales.id')
+            ->join('products', 'products.id', '=', 'sale_items.product_id')
+            ->leftJoin('customers', 'customers.id', '=', 'sales.customer_id')
+            ->when(isset($args['search']), fn (Builder $q) => $q->whereLike('products.name', '%' . $args['search'] . '%'));
+        if (isset($args['sale_id'])) {
+            $query->where('sales.id', $args['sale_id']);
+        }
+        $page = (int) ($args['page'] ?? 1);
+        $this->filterStatus($query, $args);
+
+        $price = 'CASE WHEN sales.is_gift = 1 THEN 0 ELSE sale_items.unit_price END';
+        if (isset($args['price_comparison'])) {
+            $operator = ['gt' => '>', 'gte' => '>=', 'eq' => '=', 'lt' => '<', 'lte' => '<='][$args['price_comparison']];
+            $query->whereRaw("{$price} {$operator} ?", [$args['unit_price_cents']]);
+        }
+
+        $orders = (clone $query)->distinct()->count('sales.id');
+        $items = $query->select('sales.id as sale_id', 'sales.created_at', 'sales.status', 'sales.is_gift', 'customers.name as customer', 'products.name as product', 'sale_items.quantity')
+            ->selectRaw("{$price} AS unit_price_cents")
+            ->orderByDesc('sales.created_at')->orderByDesc('sales.id')->orderBy('sale_items.id')
+            ->offset(($page - 1) * $limit)->limit($limit + 1)->get();
+
+        return $this->json([
+            'matching_orders' => $orders,
+            'next_page'       => $items->count() > $limit ? $page + 1 : null,
+            'has_more'        => $items->count() > $limit,
+            'items'           => $items->take($limit)->map(fn ($item): array => [
+                'sale_id'          => $item->sale_id,
+                'date'             => ChatPresentation::dateTime($item->created_at),
+                'customer'         => $item->customer,
+                'product'          => $item->product,
+                'quantity'         => (int) $item->quantity,
+                'unit_price_cents' => (int) $item->unit_price_cents,
+                'status'           => $item->is_gift && $item->status !== 'cancelled' ? ChatPresentation::saleStatus('gift') : ChatPresentation::saleStatus($item->status),
+            ])->values(),
         ]);
     }
 
@@ -266,7 +318,7 @@ class SalesAnalytics implements Tool
 
     private function period(array $args): array
     {
-        return ['start_date' => ChatPresentation::date($args['start_date'] ?? null), 'end_date' => ChatPresentation::date($args['end_date'] ?? null), 'scope' => isset($args['start_date']) ? 'periodo solicitado' : 'todo o histórico'];
+        return ['start_date' => ChatPresentation::date($args['start_date'] ?? null), 'end_date' => ChatPresentation::date($args['end_date'] ?? null), 'scope' => isset($args['start_date']) ? 'requested_period' : 'all_history'];
     }
 
     private function json(array $data): string

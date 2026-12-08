@@ -15,17 +15,17 @@ class ProductInsights implements Tool
 {
     public function description(): string
     {
-        return 'Consulta o catálogo e estoque somente para leitura: busca produtos por nome, marca ou UPC, lista itens com estoque baixo ou próximos do vencimento e informa preço, custo, margem estimada, quantidade disponível e vencimento. Nunca altera produtos.';
+        return 'Search catalog, stock levels and expiration dates with price, cost and estimated margin.';
     }
 
     public function schema(JsonSchema $schema): array
     {
         return [
             'query'       => $schema->string()->enum(['search', 'low_stock', 'expiring'])->required(),
-            'product'     => $schema->string()->description('Parte do nome, marca ou UPC do produto.'),
-            'stock_below' => $schema->integer()->min(0)->max(100000)->description('Limite máximo de estoque para a consulta de estoque baixo; padrão 5.'),
-            'days'        => $schema->integer()->min(0)->max(3650)->description('Incluir vencidos e produtos que vencem dentro deste número de dias; padrão 30.'),
-            'limit'       => $schema->integer()->min(1)->max(50)->description('Máximo de resultados; padrão 10.'),
+            'product'     => $schema->string()->description('Partial product name, brand or UPC.'),
+            'stock_below' => $schema->integer()->min(0)->max(100000)->description('Maximum stock level. Default 5.'),
+            'days'        => $schema->integer()->min(0)->max(3650)->description('Expiration horizon in days, including expired products. Default 30.'),
+            'limit'       => $schema->integer()->min(1)->max(50)->description('Maximum rows. Default 10.'),
         ];
     }
 
@@ -40,12 +40,19 @@ class ProductInsights implements Tool
         ]);
 
         if ($validator->fails()) {
-            return 'Parâmetros inválidos. Confira a consulta e os filtros.';
+            return 'Invalid query arguments: ' . $validator->errors()->toJson();
         }
 
         $args = $validator->validated();
         $limit = (int) ($args['limit'] ?? 10);
         $query = DB::connection('chat_reader')->table('products')->whereNull('deleted_at');
+
+        $query->when(isset($args['product']), function (Builder $builder) use ($args): void {
+            $search = '%' . $args['product'] . '%';
+            $builder->where(function (Builder $builder) use ($search): void {
+                $builder->whereLike('name', $search)->orWhereLike('brand', $search)->orWhereLike('upc', $search);
+            });
+        });
 
         if ($args['query'] === 'low_stock') {
             $query->where('stock_quantity', '<=', $args['stock_below'] ?? 5)
@@ -55,12 +62,7 @@ class ProductInsights implements Tool
                 ->where('expiration_date', '<=', Carbon::today()->addDays((int) ($args['days'] ?? 30)))
                 ->orderBy('expiration_date')->orderBy('name');
         } else {
-            $query->when(isset($args['product']), function (Builder $builder) use ($args): void {
-                $search = '%' . $args['product'] . '%';
-                $builder->where(function (Builder $builder) use ($search): void {
-                    $builder->whereLike('name', $search)->orWhereLike('brand', $search)->orWhereLike('upc', $search);
-                });
-            })->orderBy('name')->orderBy('id');
+            $query->orderBy('name')->orderBy('id');
         }
 
         $products = $query->limit($limit + 1)

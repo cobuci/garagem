@@ -15,18 +15,18 @@ class CustomerInsights implements Tool
 {
     public function description(): string
     {
-        return 'Consulta clientes somente para leitura. Pode buscar clientes por nome e resumir valor comprado, quantidade de compras e compra mais recente; também mostra o histórico recente de vendas e produtos comprados. Telefone, e-mail e endereço só são retornados em query=history para um cliente identificado quando include_contact=true e o usuário pedir explicitamente esses dados.';
+        return 'Find customers and their paid purchase totals or inspect a specific customer purchase history including pending sales.';
     }
 
     public function schema(JsonSchema $schema): array
     {
         return [
             'query'           => $schema->string()->enum(['search', 'history'])->required(),
-            'customer'        => $schema->string()->description('Parte do nome do cliente para buscar ou consultar histórico.'),
-            'start_date'      => $schema->string()->description('Início inclusivo em YYYY-MM-DD para filtrar o histórico.'),
-            'end_date'        => $schema->string()->description('Fim inclusivo em YYYY-MM-DD para filtrar o histórico.'),
-            'limit'           => $schema->integer()->min(1)->max(50)->description('Máximo de resultados; padrão 10.'),
-            'include_contact' => $schema->boolean()->description('Use true somente se o usuário pedir explicitamente telefone, e-mail ou endereço do cliente; disponível apenas no histórico de um cliente identificado.'),
+            'customer'        => $schema->string()->description('Partial customer name.'),
+            'start_date'      => $schema->string()->description('Inclusive start date in YYYY-MM-DD.'),
+            'end_date'        => $schema->string()->description('Inclusive end date in YYYY-MM-DD.'),
+            'limit'           => $schema->integer()->min(1)->max(50)->description('Maximum rows. Default 10.'),
+            'include_contact' => $schema->boolean()->description('Explicitly requested contact details for one identified customer in history mode.'),
         ];
     }
 
@@ -35,25 +35,25 @@ class CustomerInsights implements Tool
         $validator = Validator::make($request->all(), [
             'query'           => 'required|in:search,history',
             'customer'        => 'required_if:query,history|nullable|string|max:100',
-            'start_date'      => 'sometimes|required_with:end_date|date_format:Y-m-d',
-            'end_date'        => 'sometimes|required_with:start_date|date_format:Y-m-d|after_or_equal:start_date',
+            'start_date'      => 'required_with:end_date|date_format:Y-m-d',
+            'end_date'        => 'required_with:start_date|date_format:Y-m-d|after_or_equal:start_date',
             'limit'           => 'sometimes|integer|min:1|max:50',
             'include_contact' => 'sometimes|boolean',
         ]);
 
         if ($validator->fails()) {
-            return 'Parâmetros inválidos. Informe o cliente para consultar o histórico e confira o período.';
+            return 'Invalid query arguments: ' . $validator->errors()->toJson();
         }
 
         $args = $validator->validated();
         if (($args['include_contact'] ?? false) && $args['query'] !== 'history') {
-            return 'Para consultar dados de contato, informe a consulta historico e um cliente específico.';
+            return 'Contact details require history mode and one specific customer.';
         }
         $db = DB::connection('chat_reader');
         $limit = (int) ($args['limit'] ?? 10);
 
         if ($args['query'] === 'search') {
-            $sales = $db->table('sales')->where('status', 'paid')
+            $sales = $db->table('sales')->where('status', 'paid')->when(isset($args['start_date']), fn (Builder $query) => $this->applyPeriod($query, $args))
                 ->selectRaw('customer_id, COUNT(*) AS orders, SUM(net_amount) AS total_paid_cents, MAX(created_at) AS last_purchase')
                 ->groupBy('customer_id');
             $customers = $db->table('customers')
@@ -91,7 +91,7 @@ class CustomerInsights implements Tool
         $customer = $matches->first();
         $sales = $db->table('sales')->where('customer_id', $customer->id)->whereIn('status', ['paid', 'pending'])
             ->when(isset($args['start_date']), fn (Builder $query) => $this->applyPeriod($query, $args))
-            ->orderByDesc('created_at')->orderByDesc('id')->limit($limit)->get(['id', 'created_at', 'status', 'net_amount']);
+            ->orderByDesc('created_at')->orderByDesc('id')->limit($limit + 1)->get(['id', 'created_at', 'status', 'net_amount']);
         $itemsBySale = $sales->isEmpty() ? collect() : $db->table('sale_items')
             ->join('products', 'products.id', '=', 'sale_items.product_id')
             ->whereIn('sale_items.sale_id', $sales->pluck('id'))
@@ -103,7 +103,7 @@ class CustomerInsights implements Tool
             'found'     => true,
             'customer'  => $customer->name,
             'period'    => ['start_date' => ChatPresentation::date($args['start_date'] ?? null), 'end_date' => ChatPresentation::date($args['end_date'] ?? null)],
-            'purchases' => $sales->map(fn ($sale): array => [
+            'purchases' => $sales->take($limit)->map(fn ($sale): array => [
                 'date'        => ChatPresentation::dateTime($sale->created_at),
                 'status'      => ChatPresentation::saleStatus($sale->status),
                 'value_cents' => (int) $sale->net_amount,
@@ -113,7 +113,7 @@ class CustomerInsights implements Tool
                     'subtotal_cents' => (int) $item->subtotal_cents,
                 ])->values(),
             ])->values(),
-            'has_more' => $sales->count() === $limit,
+            'has_more' => $sales->count() > $limit,
         ];
         if ($args['include_contact'] ?? false) {
             $result['contact'] = [

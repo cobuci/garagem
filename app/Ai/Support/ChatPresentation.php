@@ -24,12 +24,9 @@ final class ChatPresentation
 
     public static function saleStatus(?string $value): ?string
     {
-        return match ($value) {
-            'paid'      => 'Paga',
-            'pending'   => 'Pendente',
-            'cancelled' => 'Cancelada',
-            default     => $value,
-        };
+        return in_array($value, ['paid', 'pending', 'cancelled', 'gift'], true)
+            ? __('chat.' . $value, [], 'pt_BR')
+            : $value;
     }
 
     public static function monthYear(string $value): string
@@ -38,11 +35,6 @@ final class ChatPresentation
             return $value;
         }
 
-        $months = [
-            1 => 'Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho',
-            'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro',
-        ];
-
-        return ($months[(int) $matches[2]] ?? $matches[2]) . '/' . $matches[1];
+        return ucfirst(Carbon::createFromFormat('!Y-m', $value)->locale('pt_BR')->translatedFormat('F/Y'));
     }
 }

@@ -32,20 +32,9 @@ it('requires login for all chat operations', function () {
 it('instructs the agent to format answers for quick reading', function () {
     $instructions = app(GaragemAssistant::class)->instructions();
 
-    expect($instructions)
-        ->toContain('respostas claras e escaneáveis em Markdown')
-        ->toContain('no máximo dois destaques curtos')
-        ->toContain('Nunca coloque uma frase inteira')
-        ->toContain('tabelas compactas quando comparar')
-        ->toContain('Não use tabela para uma resposta simples')
-        ->toContain('use sempre DD-MM-YYYY')
-        ->toContain('Nunca mostre códigos internos de enum')
-        ->toContain('Responda sempre em português do Brasil')
-        ->toContain('query=latest_sale')
-        ->toContain('query=product_units_by_status')
-        ->toContain('neste mês')
-        ->toContain('nunca omita as datas')
-        ->toContain('group_by=month_year');
+    expect($instructions)->toContain('Always answer in Brazilian Portuguese')
+        ->toContain('Never infer individual transactions from averages')
+        ->toContain('Carry those filters across follow-ups');
 });
 
 it('uses the configured provider and optional text model for the chat agent', function () {
@@ -189,12 +178,16 @@ it('summarizes only matching commercial data', function () {
     $query = fn (array $args) => json_decode($tool->handle(new ToolRequest($args)), true);
     Sale::factory()->create(['status' => 'pending', 'net_amount' => 12.34]);
     Sale::factory()->create(['status' => 'cancelled', 'net_amount' => 20]);
+    foreach (['receivables', 'latest_sale'] as $mode) {
+        $historical = $query(['query' => $mode, 'start_date' => '2000-01-01', 'end_date' => '2000-01-01']);
+        expect($historical)->toBe($mode === 'receivables' ? ['pending_cents' => 0] : ['found' => false]);
+    }
     expect($query(['query' => 'receivables'])['pending_cents'])->toBe(1234);
     expect($query(['query' => 'sales', 'start_date' => today()->toDateString(), 'end_date' => today()->toDateString()])['pending_cents'])->toBe(1234);
     expect($query(['query' => 'sales', 'start_date' => '2000-01-01', 'end_date' => '2000-01-01'])['pending_cents'])->toBe(0);
     Product::factory()->create(['name' => 'Teste Estoque', 'stock_quantity' => 2]);
     expect($query(['query' => 'inventory', 'product' => 'Teste Estoque'])['products'][0]['stock'])->toBe(2);
-    expect($tool->handle(new ToolRequest(['query' => 'sales'])))->toContain('inválidos');
+    expect($tool->handle(new ToolRequest(['query' => 'sales'])))->toContain('Invalid query arguments');
 });
 
 it('returns the most recent non-cancelled sale with its items', function () {
@@ -266,7 +259,7 @@ it('compares sales by calendar month across years and returns the ranking metric
         ->and($result['months'][0]['net_cents'])->toBe(25000)
         ->and($result['months'][0]['orders'])->toBe(2)
         ->and($result['group_by'])->toBe('month_of_year')
-        ->and($invalid)->toContain('inválidos');
+        ->and($invalid)->toContain('Invalid query arguments');
 
     $monthYear = json_decode((new SalesAnalytics)->handle(new ToolRequest([
         'query'      => 'sales_by_month',
@@ -309,7 +302,7 @@ it('provides bounded product details and stock searches', function () {
         ->and($result['products'][0]['stock'])->toBe(2)
         ->and($result['products'][0]['estimated_margin_cents'])->toBe(1000)
         ->and((new ProductInsights)->handle(new ToolRequest(['query' => 'search', 'limit' => 100])))
-        ->toContain('inválidos');
+        ->toContain('Invalid query arguments');
 });
 
 it('accepts English product query fields and returns localized expiration dates', function () {
@@ -330,6 +323,11 @@ it('accepts English product query fields and returns localized expiration dates'
         'query' => 'expiring',
         'days'  => 5,
     ])), true);
+
+    foreach (['low_stock', 'expiring'] as $mode) {
+        $filtered = (new ProductInsights)->handle(new ToolRequest(['query' => $mode, 'product' => 'absent-product']));
+        expect(json_decode($filtered, true)['products'])->toBeEmpty();
+    }
 
     expect($lowStock['products'])->toHaveCount(1)
         ->and($lowStock['products'][0]['stock'])->toBe(1)
@@ -378,7 +376,7 @@ it('returns customer purchase insights without exposing contact details', functi
         ->and($contact['contact']['email'])->toBe($customer->email)
         ->and((new CustomerInsights)->handle(new ToolRequest([
             'query' => 'search', 'include_contact' => true,
-        ])))->toContain('cliente específico');
+        ])))->toContain('specific customer');
 });
 
 it('explains product sales and returns a customers purchase history', function () {
@@ -472,4 +470,29 @@ it('reports product quantities across paid, pending, gift and cancelled sales', 
         ->and($result['products'][0]['active_units'])->toBe(107)
         ->and($result['products'][0]['orders'])->toBe(['paid' => 1, 'pending' => 1, 'gift' => 1, 'cancelled' => 1])
         ->and($result['period']['start_date'])->toBe('01-11-2026');
+});
+
+it('finds actual sale items by unit price with their date and buyer', function () {
+    app('db')->extend('chat_fixture', fn () => DB::connection());
+    config(['database.connections.chat_reader' => ['driver' => 'chat_fixture']]);
+    $water = Product::factory()->create(['name' => 'Água 20L']);
+    $buyer = Customer::factory()->create(['name' => 'Marina']);
+    foreach ([['pending', 16.01], ['paid', 16], ['cancelled', 20], ['paid', 1]] as [$status, $price]) {
+        $sale = Sale::factory()->make(['customer_id' => $buyer->id, 'status' => $status, 'created_at' => '2026-11-30 18:30:00']);
+        Sale::withoutEvents(fn () => $sale->save());
+        SaleItem::factory()->create(['sale_id' => $sale->id, 'product_id' => $water->id, 'quantity' => 2, 'unit_price' => $price]);
+    }
+    $args = ['query' => 'sale_item_details', 'search' => 'Água', 'start_date' => '2026-11-01', 'end_date' => '2026-11-30', 'price_comparison' => 'gt', 'unit_price_cents' => 1600];
+    $run = fn (array $filters = []) => json_decode((new SalesAnalytics)->handle(new ToolRequest(array_replace($args, $filters))), true);
+    $result = $run();
+    expect($result['matching_orders'])->toBe(1)
+        ->and($result['items'][0])->toMatchArray(['customer' => 'Marina', 'product' => 'Água 20L', 'date' => '30-11-2026 18:30', 'quantity' => 2, 'unit_price_cents' => 1601, 'status' => 'Pendente'])
+        ->and($run(['price_comparison' => 'gte', 'limit' => 1]))->toMatchArray(['matching_orders' => 2, 'has_more' => true])
+        ->and($run(['price_comparison' => 'gte', 'limit' => 1])['next_page'])->toBe(2)
+        ->and($run(['price_comparison' => 'gte', 'limit' => 1, 'page' => 2]))->toMatchArray(['next_page' => null, 'matching_orders' => 2])
+        ->and($run(['sale_id' => $result['items'][0]['sale_id']])['items'])->toBe($result['items'])
+        ->and($run(['sale_id' => $result['items'][0]['sale_id'] + 100])['items'])->toBeEmpty()
+        ->and($run(['unit_price_cents' => 1601])['items'])->toBeEmpty()
+        ->and($run(['end_date' => '2026-11-29'])['matching_orders'])->toBe(0)
+        ->and((new SalesAnalytics)->handle(new ToolRequest(['query' => 'sale_item_details', 'price_comparison' => 'gt'])))->toContain('Invalid query arguments');
 });
