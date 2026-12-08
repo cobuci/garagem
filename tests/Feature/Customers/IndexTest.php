@@ -48,6 +48,12 @@ it('can list customers', function () {
     }
 });
 
+it('keeps customer columns readable on narrow screens', function () {
+    Livewire::test(Index::class)
+        ->assertSeeHtml('overflow-x-auto overscroll-x-contain')
+        ->assertSeeHtml('min-w-[860px] table-fixed');
+});
+
 it('shows empty message when no customers exist', function () {
     Livewire::test(Index::class)
         ->assertSee(__('customers.empty'));

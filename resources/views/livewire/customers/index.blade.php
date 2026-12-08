@@ -93,8 +93,8 @@
             @endif
         </div>
 
-        <div class="overflow-x-auto flex-1 relative w-full max-w-full">
-            <table class="w-full table-fixed divide-y divide-gray-100 dark:divide-gray-700/80 border-separate border-spacing-0">
+        <div class="overflow-x-auto overscroll-x-contain flex-1 relative w-full max-w-full min-w-0">
+            <table class="w-full min-w-[860px] table-fixed divide-y divide-gray-100 dark:divide-gray-700/80 border-separate border-spacing-0">
                 <colgroup>
                     <col class="w-auto min-w-[280px]">
                     <col class="w-72 min-w-[200px]">
