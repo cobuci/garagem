@@ -53,7 +53,7 @@ class CustomerInsights implements Tool
         $limit = (int) ($args['limit'] ?? 10);
 
         if ($args['query'] === 'search') {
-            $sales = $db->table('sales')->where('status', 'paid')->when(isset($args['start_date']), fn (Builder $query) => $this->applyPeriod($query, $args))
+            $sales = $db->table('sales')->where('status', 'paid')->where('is_gift', false)->when(isset($args['start_date']), fn (Builder $query) => $this->applyPeriod($query, $args))
                 ->selectRaw('customer_id, COUNT(*) AS orders, SUM(net_amount) AS total_paid_cents, MAX(created_at) AS last_purchase')
                 ->groupBy('customer_id');
             $customers = $db->table('customers')
@@ -91,7 +91,7 @@ class CustomerInsights implements Tool
         $customer = $matches->first();
         $sales = $db->table('sales')->where('customer_id', $customer->id)->whereIn('status', ['paid', 'pending'])
             ->when(isset($args['start_date']), fn (Builder $query) => $this->applyPeriod($query, $args))
-            ->orderByDesc('created_at')->orderByDesc('id')->limit($limit + 1)->get(['id', 'created_at', 'status', 'net_amount']);
+            ->orderByDesc('created_at')->orderByDesc('id')->limit($limit + 1)->get(['id', 'created_at', 'status', 'net_amount', 'is_gift']);
         $itemsBySale = $sales->isEmpty() ? collect() : $db->table('sale_items')
             ->join('products', 'products.id', '=', 'sale_items.product_id')
             ->whereIn('sale_items.sale_id', $sales->pluck('id'))
@@ -105,12 +105,12 @@ class CustomerInsights implements Tool
             'period'    => ['start_date' => ChatPresentation::date($args['start_date'] ?? null), 'end_date' => ChatPresentation::date($args['end_date'] ?? null)],
             'purchases' => $sales->take($limit)->map(fn ($sale): array => [
                 'date'        => ChatPresentation::dateTime($sale->created_at),
-                'status'      => ChatPresentation::saleStatus($sale->status),
-                'value_cents' => (int) $sale->net_amount,
+                'status'      => ChatPresentation::saleStatus($sale->is_gift && $sale->status !== 'cancelled' ? 'gift' : $sale->status),
+                'value_cents' => $sale->is_gift ? 0 : (int) $sale->net_amount,
                 'items'       => ($itemsBySale->get($sale->id) ?? collect())->map(fn ($item): array => [
                     'product'        => $item->product,
                     'quantity'       => (int) $item->quantity,
-                    'subtotal_cents' => (int) $item->subtotal_cents,
+                    'subtotal_cents' => $sale->is_gift ? 0 : (int) $item->subtotal_cents,
                 ])->values(),
             ])->values(),
             'has_more' => $sales->count() > $limit,

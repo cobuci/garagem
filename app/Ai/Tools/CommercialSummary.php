@@ -52,7 +52,7 @@ class CommercialSummary implements Tool
                 ->whereIn('sales.status', ['paid', 'pending'])
                 ->orderByDesc('sales.created_at')->orderByDesc('sales.id')
                 ->first([
-                    'sales.id', 'sales.created_at', 'sales.status', 'sales.payment_method',
+                    'sales.id', 'sales.created_at', 'sales.status', 'sales.is_gift', 'sales.payment_method',
                     'sales.total_amount', 'sales.discount_amount', 'sales.net_amount', 'customers.name as customer_name',
                 ]);
 
@@ -64,19 +64,26 @@ class CommercialSummary implements Tool
                 ->join('products', 'products.id', '=', 'sale_items.product_id')
                 ->where('sale_items.sale_id', $sale->id)
                 ->orderBy('sale_items.id')
-                ->get(['products.name as product', 'sale_items.quantity as quantity', 'sale_items.unit_price as unit_price_cents', 'sale_items.subtotal as subtotal_cents']);
+                ->get(['products.name as product', 'sale_items.quantity as quantity', 'sale_items.unit_price as unit_price_cents', 'sale_items.subtotal as subtotal_cents'])
+                ->map(fn ($item): array => [
+                    'product'          => $item->product,
+                    'quantity'         => (int) $item->quantity,
+                    'unit_price_cents' => $sale->is_gift ? 0 : (int) $item->unit_price_cents,
+                    'subtotal_cents'   => $sale->is_gift ? 0 : (int) $item->subtotal_cents,
+                ]);
 
             return json_encode([
                 'found' => true,
                 'sale'  => [
                     'id'             => $sale->id,
                     'date'           => ChatPresentation::dateTime($sale->created_at),
-                    'status'         => ChatPresentation::saleStatus($sale->status),
+                    'status'         => ChatPresentation::saleStatus($sale->is_gift && $sale->status !== 'cancelled' ? 'gift' : $sale->status),
+                    'is_gift'        => (bool) $sale->is_gift,
                     'payment_method' => ChatPresentation::paymentMethod($sale->payment_method),
                     'customer'       => $sale->customer_name,
-                    'total_cents'    => (int) $sale->total_amount,
-                    'discount_cents' => (int) $sale->discount_amount,
-                    'net_cents'      => (int) $sale->net_amount,
+                    'total_cents'    => $sale->is_gift ? 0 : (int) $sale->total_amount,
+                    'discount_cents' => $sale->is_gift ? 0 : (int) $sale->discount_amount,
+                    'net_cents'      => $sale->is_gift ? 0 : (int) $sale->net_amount,
                     'items'          => $items,
                 ],
             ], JSON_THROW_ON_ERROR);

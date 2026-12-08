@@ -217,6 +217,36 @@ test('GetSystemReportData deducts discounts and fees from net sales', function (
         ->and($data['netSales'])->toBe(5300);
 });
 
+test('GetSystemReportData ignores gift discounts and fees but keeps gift cost', function () {
+    $product = Product::factory()->create();
+    $giftSale = Sale::query()->create([
+        'status'          => SaleStatus::Paid,
+        'total_amount'    => 0,
+        'discount_amount' => 5,
+        'fee_amount'      => 2,
+        'payment_method'  => 'cash',
+        'is_gift'         => true,
+        'created_at'      => now(),
+    ]);
+    $giftSale->items()->create([
+        'product_id' => $product->id,
+        'subtotal'   => 16,
+        'unit_cost'  => 8,
+        'quantity'   => 1,
+        'unit_price' => 16,
+    ]);
+
+    $data = (new GetSystemReportData)->execute(
+        now()->startOfDay()->format('Y-m-d'),
+        now()->endOfDay()->format('Y-m-d'),
+    );
+
+    expect($data['totalRevenue'])->toBe(0)
+        ->and($data['totalDiscount'])->toBe(0)
+        ->and($data['totalFees'])->toBe(0)
+        ->and($data['netSales'])->toBe(-800);
+});
+
 test('GetSystemReportData returns zero totals when no paid sales exist in range', function () {
     $data = (new GetSystemReportData)->execute(
         now()->startOfDay()->format('Y-m-d'),
@@ -346,6 +376,49 @@ test('GetSystemReportData top products are limited to 15 results', function () {
     );
 
     expect($data['topProducts'])->toHaveCount(15);
+});
+
+test('GetSystemReportData counts gift units but excludes their revenue', function () {
+    $product = Product::factory()->create();
+    $regularSale = Sale::query()->create([
+        'status'          => SaleStatus::Paid,
+        'total_amount'    => 16,
+        'discount_amount' => 0,
+        'payment_method'  => 'cash',
+        'created_at'      => now(),
+    ]);
+    $regularSale->items()->create([
+        'product_id' => $product->id,
+        'quantity'   => 1,
+        'unit_price' => 16,
+        'unit_cost'  => 10,
+        'subtotal'   => 16,
+    ]);
+    $giftSale = Sale::query()->create([
+        'status'          => SaleStatus::Paid,
+        'total_amount'    => 0,
+        'discount_amount' => 0,
+        'payment_method'  => 'cash',
+        'is_gift'         => true,
+        'created_at'      => now(),
+    ]);
+    $giftSale->items()->create([
+        'product_id' => $product->id,
+        'quantity'   => 1,
+        'unit_price' => 16,
+        'unit_cost'  => 10,
+        'subtotal'   => 16,
+    ]);
+
+    $data = (new GetSystemReportData)->execute(
+        now()->startOfDay()->format('Y-m-d'),
+        now()->endOfDay()->format('Y-m-d'),
+    );
+
+    $topProduct = $data['topProducts']->first();
+
+    expect((int) $topProduct->total_quantity)->toBe(2)
+        ->and((int) $topProduct->total_revenue)->toBe(1600);
 });
 
 test('GetSystemReportData returns correct startDate endDate and generatedAt in result', function () {

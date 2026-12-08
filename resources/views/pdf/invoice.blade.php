@@ -143,7 +143,7 @@
             <div class="info-label">{{ __('sales.sale_info') }}</div>
             <div class="info-value"><span style="color: #6b7280;">{{ __('sales.date') }}:</span> {{ $sale->created_at->format('d/m/Y H:i') }}</div>
             <div class="info-value"><span style="color: #6b7280;">{{ __('sales.payment_method') }}:</span> {{ $sale->payment_method->label() }}</div>
-            <div class="info-value"><span style="color: #6b7280;">{{ __('sales.status') }}:</span> {{ __("sales.{$sale->status->value}") }}</div>
+            <div class="info-value"><span style="color: #6b7280;">{{ __('sales.status') }}:</span> {{ $sale->is_gift ? __('sales.gift') : __("sales.{$sale->status->value}") }}</div>
         </div>
         <div class="clear"></div>
     </div>
@@ -174,8 +174,8 @@
                         @endif
                     </td>
                     <td class="text-center">{{ $item->quantity }}</td>
-                    <td class="text-right">R$ {{ number_format($item->unit_price, 2, ',', '.') }}</td>
-                    <td class="text-right" style="font-weight: 600;">R$ {{ number_format($item->subtotal, 2, ',', '.') }}</td>
+                    <td class="text-right">R$ {{ number_format($sale->is_gift ? 0 : $item->unit_price, 2, ',', '.') }}</td>
+                    <td class="text-right" style="font-weight: 600;">R$ {{ number_format($sale->is_gift ? 0 : $item->subtotal, 2, ',', '.') }}</td>
                 </tr>
             @endforeach
         </tbody>
@@ -185,15 +185,15 @@
         <table class="total-table">
             <tr>
                 <td class="total-label">{{ __('sales.subtotal') }}</td>
-                <td class="total-value">R$ {{ number_format($sale->items->sum('subtotal'), 2, ',', '.') }}</td>
+                <td class="total-value">R$ {{ number_format($sale->is_gift ? 0 : $sale->items->sum('subtotal'), 2, ',', '.') }}</td>
             </tr>
-            @if($sale->discount_amount > 0)
+            @if(! $sale->is_gift && $sale->discount_amount > 0)
                 <tr>
                     <td class="total-label">{{ __('sales.discount') }}</td>
                     <td class="total-value" style="color: #dc2626;">- R$ {{ number_format($sale->discount_amount, 2, ',', '.') }}</td>
                 </tr>
             @endif
-            @if($sale->fee_amount > 0 && $sale->pass_fee_to_customer)
+            @if(! $sale->is_gift && $sale->fee_amount > 0 && $sale->pass_fee_to_customer)
                 <tr>
                     <td class="total-label">{{ __('sales.fee') }} ({{ $sale->fee_percentage }}%)</td>
                     <td class="total-value">+ R$ {{ number_format($sale->fee_amount, 2, ',', '.') }}</td>

@@ -103,3 +103,45 @@ test('it ignores cancelled sales', function () {
         ->test(ProfitByCategory::class)
         ->assertSet('chartDataArray.labels', fn ($labels) => ! in_array('Categoria Cancelada XYZ', $labels));
 });
+
+test('it gives gift revenue zero and includes the gift cost in category profit', function () {
+    $user = User::factory()->create();
+    $user->assignRole('admin');
+    $category = Category::factory()->create(['name' => 'Cortesia Categoria XYZ']);
+    $product = Product::factory()->create(['category_id' => $category->id]);
+
+    $regularSale = Sale::query()->create([
+        'status'          => SaleStatus::Paid,
+        'total_amount'    => 100,
+        'discount_amount' => 0,
+        'payment_method'  => 'cash',
+        'created_at'      => now(),
+    ]);
+    $regularSale->items()->create([
+        'product_id' => $product->id,
+        'subtotal'   => 100,
+        'unit_cost'  => 60,
+        'quantity'   => 1,
+        'unit_price' => 100,
+    ]);
+    $giftSale = Sale::query()->create([
+        'status'          => SaleStatus::Paid,
+        'total_amount'    => 0,
+        'discount_amount' => 0,
+        'payment_method'  => 'cash',
+        'is_gift'         => true,
+        'created_at'      => now(),
+    ]);
+    $giftSale->items()->create([
+        'product_id' => $product->id,
+        'subtotal'   => 100,
+        'unit_cost'  => 60,
+        'quantity'   => 1,
+        'unit_price' => 100,
+    ]);
+
+    Livewire::actingAs($user)
+        ->test(ProfitByCategory::class)
+        ->assertSet('chartDataArray.revenue', [100.0])
+        ->assertSet('chartDataArray.profit', [-20.0]);
+});

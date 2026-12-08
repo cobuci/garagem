@@ -26,9 +26,12 @@ class GetSystemReportData
             ->where('status', SaleStatus::Pending)
             ->get();
 
-        $totalRevenue = $paidSales->sum(fn ($sale) => $sale->getRawOriginal('total_amount'));
-        $totalDiscount = $paidSales->sum(fn ($sale) => $sale->getRawOriginal('discount_amount'));
-        $totalFees = $paidSales->sum(fn ($sale) => $sale->getRawOriginal('fee_amount'));
+        $paidSalesWithoutGifts = $paidSales->reject(fn (Sale $sale): bool => $sale->is_gift);
+        $pendingSalesWithoutGifts = $pendingSales->reject(fn (Sale $sale): bool => $sale->is_gift);
+
+        $totalRevenue = $paidSalesWithoutGifts->sum(fn ($sale) => $sale->getRawOriginal('total_amount'));
+        $totalDiscount = $paidSalesWithoutGifts->sum(fn ($sale) => $sale->getRawOriginal('discount_amount'));
+        $totalFees = $paidSalesWithoutGifts->sum(fn ($sale) => $sale->getRawOriginal('fee_amount'));
         $totalCost = 0;
         foreach ($paidSales as $sale) {
             foreach ($sale->items as $item) {
@@ -36,7 +39,7 @@ class GetSystemReportData
             }
         }
 
-        $totalPendingAmount = $pendingSales->sum(fn ($sale) => $sale->getRawOriginal('total_amount'));
+        $totalPendingAmount = $pendingSalesWithoutGifts->sum(fn ($sale) => $sale->getRawOriginal('total_amount'));
 
         return [
             'totalRevenue'         => $totalRevenue,
@@ -85,12 +88,12 @@ class GetSystemReportData
     protected function getTopProducts(Carbon $start, Carbon $end): Collection
     {
         return SaleItem::query()
+            ->join('sales', 'sale_items.sale_id', '=', 'sales.id')
             ->select('product_id')
             ->selectRaw('SUM(quantity) as total_quantity')
-            ->selectRaw('SUM(subtotal) as total_revenue')
-            ->whereHas('sale', fn ($query) => $query
-                ->whereBetween('created_at', [$start, $end])
-                ->whereIn('status', [SaleStatus::Paid, SaleStatus::Pending]))
+            ->selectRaw('SUM(CASE WHEN sales.is_gift = 1 THEN 0 ELSE sale_items.subtotal END) as total_revenue')
+            ->whereBetween('sales.created_at', [$start, $end])
+            ->whereIn('sales.status', [SaleStatus::Paid, SaleStatus::Pending])
             ->groupBy('product_id')
             ->orderByDesc('total_quantity')
             ->with('product')
