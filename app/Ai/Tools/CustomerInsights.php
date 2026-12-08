@@ -25,7 +25,7 @@ class CustomerInsights implements Tool
             'customer'        => $schema->string()->description('Parte do nome do cliente para buscar ou consultar histórico.'),
             'start_date'      => $schema->string()->description('Início inclusivo em YYYY-MM-DD para filtrar o histórico.'),
             'end_date'        => $schema->string()->description('Fim inclusivo em YYYY-MM-DD para filtrar o histórico.'),
-            'limit'           => $schema->integer()->min(1)->max(50)->description('Máximo de resultados; padrão 20.'),
+            'limit'           => $schema->integer()->min(1)->max(50)->description('Máximo de resultados; padrão 10.'),
             'include_contact' => $schema->boolean()->description('Use true somente se o usuário pedir explicitamente telefone, e-mail ou endereço do cliente; disponível apenas no histórico de um cliente identificado.'),
         ];
     }
@@ -50,7 +50,7 @@ class CustomerInsights implements Tool
             return 'Para consultar dados de contato, informe a consulta historico e um cliente específico.';
         }
         $db = DB::connection('chat_reader');
-        $limit = (int) ($args['limit'] ?? 20);
+        $limit = (int) ($args['limit'] ?? 10);
 
         if ($args['query'] === 'search') {
             $sales = $db->table('sales')->where('status', 'paid')

@@ -11,8 +11,11 @@ use App\Models\Sale;
 use App\Models\SaleItem;
 use App\Models\User;
 use Illuminate\Support\Str;
+use Laravel\Ai\Attributes\MaxSteps;
+use Laravel\Ai\Attributes\MaxTokens;
 use Laravel\Ai\Models\Conversation;
 use Laravel\Ai\Models\ConversationMessage;
+use Laravel\Ai\Responses\Data\ToolCall;
 use Laravel\Ai\Tools\Request as ToolRequest;
 
 beforeEach(function () {
@@ -39,6 +42,9 @@ it('instructs the agent to format answers for quick reading', function () {
         ->toContain('Nunca mostre códigos internos de enum')
         ->toContain('Responda sempre em português do Brasil')
         ->toContain('query=latest_sale')
+        ->toContain('query=product_units_by_status')
+        ->toContain('neste mês')
+        ->toContain('nunca omita as datas')
         ->toContain('group_by=month_year');
 });
 
@@ -52,6 +58,25 @@ it('uses the configured provider and optional text model for the chat agent', fu
 
     expect($agent->provider())->toBe('gemini')
         ->and($agent->model())->toBe('gemini-3.6-flash');
+});
+
+it('caps chat context messages while allowing a smaller configured window', function () {
+    $agent = app(GaragemAssistant::class);
+    $method = new ReflectionMethod($agent, 'maxConversationMessages');
+
+    config(['ai.agents.garagem.context_messages' => 100]);
+    expect($method->invoke($agent))->toBe(24);
+
+    config(['ai.agents.garagem.context_messages' => 12]);
+    expect($method->invoke($agent))->toBe(12);
+});
+
+it('limits agent tool steps and response tokens to control runaway usage', function () {
+    $steps = (new ReflectionClass(GaragemAssistant::class))->getAttributes(MaxSteps::class)[0]->newInstance();
+    $tokens = (new ReflectionClass(GaragemAssistant::class))->getAttributes(MaxTokens::class)[0]->newInstance();
+
+    expect($steps->value)->toBe(5)
+        ->and($tokens->value)->toBe(1600);
 });
 
 it('defaults the chat agent to Gemini 3.6 Flash', function () {
@@ -128,6 +153,32 @@ it('validates input and rolls back unavailable provider turns', function () {
     $this->postJson($this->url, $this->payload)->assertServiceUnavailable();
     $this->getJson('/api/v1/chat')->assertJsonCount(0, 'data');
     $this->assertDatabaseCount('agent_conversation_messages', 0);
+});
+
+it('returns a readable fallback when the agent produces no final text', function () {
+    $this->actingAs(User::factory()->create(), 'sanctum');
+    GaragemAssistant::fake(['']);
+
+    $response = $this->postJson($this->url, $this->payload)->assertOk();
+
+    expect($response->json('data.1.role'))->toBe('assistant')
+        ->and($response->json('data.1.content'))->toBe('Não consegui gerar uma resposta completa desta vez. Tente enviar a pergunta novamente.')
+        ->and($response->json('data.1.content'))->not->toBe('');
+});
+
+it('explains when the agent ran tools but could not finish its answer', function () {
+    app('db')->extend('chat_fixture', fn () => DB::connection());
+    config(['database.connections.chat_reader' => ['driver' => 'chat_fixture']]);
+    $this->actingAs(User::factory()->create(), 'sanctum');
+    GaragemAssistant::fake([
+        new ToolCall('tool-call-1', 'SalesAnalytics', ['query' => 'summary']),
+        '',
+    ]);
+
+    $response = $this->postJson($this->url, $this->payload)->assertOk();
+
+    expect($response->json('data.1.content'))
+        ->toBe('Consultei os dados, mas não consegui montar a resposta final. Tente repetir a pergunta com um período mais específico.');
 });
 
 it('summarizes only matching commercial data', function () {
@@ -367,4 +418,47 @@ it('explains product sales and returns a customers purchase history', function (
         ->and($history['found'])->toBeTrue()
         ->and($history['purchases'])->toHaveCount(1)
         ->and(collect($history['purchases'][0]['items'])->pluck('product'))->toContain('Chá da Serra');
+});
+
+it('reports product quantities across paid, pending, gift and cancelled sales', function () {
+    app('db')->extend('chat_fixture', fn () => DB::connection());
+    config(['database.connections.chat_reader' => ['driver' => 'chat_fixture']]);
+    $product = Product::factory()->create(['name' => 'Água 20L']);
+    $otherProduct = Product::factory()->create(['name' => 'Refrigerante']);
+
+    $createSaleWithProduct = function (array $saleAttributes, Product $saleProduct, int $quantity): void {
+        $sale = Sale::factory()->make($saleAttributes);
+        Sale::withoutEvents(fn () => $sale->save());
+        SaleItem::query()->create([
+            'sale_id'    => $sale->id,
+            'product_id' => $saleProduct->id,
+            'quantity'   => $quantity,
+            'unit_price' => 10,
+            'unit_cost'  => 5,
+            'subtotal'   => $quantity * 10,
+        ]);
+    };
+
+    $createSaleWithProduct(['status' => 'paid', 'created_at' => '2026-11-05 12:00:00'], $product, 92);
+    $createSaleWithProduct(['status' => 'pending', 'created_at' => '2026-11-10 12:00:00'], $product, 12);
+    $createSaleWithProduct(['status' => 'paid', 'is_gift' => true, 'created_at' => '2026-11-12 12:00:00'], $product, 3);
+    $createSaleWithProduct(['status' => 'cancelled', 'created_at' => '2026-11-15 12:00:00'], $product, 7);
+    $createSaleWithProduct(['status' => 'paid', 'created_at' => '2026-10-31 12:00:00'], $product, 100);
+    $createSaleWithProduct(['status' => 'pending', 'created_at' => '2026-11-20 12:00:00'], $otherProduct, 50);
+
+    $result = json_decode((new SalesAnalytics)->handle(new ToolRequest([
+        'query'      => 'product_units_by_status',
+        'search'     => 'Água 20L',
+        'start_date' => '2026-11-01',
+        'end_date'   => '2026-11-30',
+    ])), true);
+
+    expect($result['products'])->toHaveCount(1)
+        ->and($result['products'][0]['paid_units'])->toBe(92)
+        ->and($result['products'][0]['pending_units'])->toBe(12)
+        ->and($result['products'][0]['gift_units'])->toBe(3)
+        ->and($result['products'][0]['cancelled_units'])->toBe(7)
+        ->and($result['products'][0]['active_units'])->toBe(107)
+        ->and($result['products'][0]['orders'])->toBe(['paid' => 1, 'pending' => 1, 'gift' => 1, 'cancelled' => 1])
+        ->and($result['period']['start_date'])->toBe('01-11-2026');
 });

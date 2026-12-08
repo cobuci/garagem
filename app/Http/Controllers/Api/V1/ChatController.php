@@ -10,6 +10,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use Laravel\Ai\Models\Conversation;
 use Throwable;
@@ -57,7 +58,7 @@ class ChatController extends Controller
                     $lastMessageId = $conversation->messages()->orderByDesc('id')->value('id');
 
                     try {
-                        GaragemAssistant::make()->continue($id, $user)->prompt($data['content'], timeout: 45);
+                        $assistantResponse = GaragemAssistant::make()->continue($id, $user)->prompt($data['content'], timeout: 45);
                     } catch (Throwable $error) {
                         $conversation->messages()
                             ->when($lastMessageId, fn (Builder $query) => $query->where('id', '>', $lastMessageId))
@@ -73,6 +74,27 @@ class ChatController extends Controller
                         ->when($lastMessageId, fn (Builder $query) => $query->where('id', '>', $lastMessageId))
                         ->orderBy('id')->pluck('id');
                     $conversation->messages()->whereIn('id', $newMessageIds)->update(['request_key' => $data['request_key']]);
+
+                    if (blank($assistantResponse->text)) {
+                        Log::warning('AI assistant returned an empty final response.', [
+                            'conversation_id' => $id,
+                            'provider'        => config('ai.agents.garagem.provider'),
+                            'model'           => config('ai.agents.garagem.model'),
+                            'tool_calls'      => $assistantResponse->toolCalls->count(),
+                            'tool_results'    => $assistantResponse->toolResults->count(),
+                        ]);
+
+                        $fallback = $assistantResponse->toolCalls->isNotEmpty()
+                            ? 'Consultei os dados, mas não consegui montar a resposta final. Tente repetir a pergunta com um período mais específico.'
+                            : 'Não consegui gerar uma resposta completa desta vez. Tente enviar a pergunta novamente.';
+
+                        $conversation->messages()
+                            ->whereIn('id', $newMessageIds)
+                            ->where('role', 'assistant')
+                            ->orderByDesc('id')
+                            ->limit(1)
+                            ->update(['content' => $fallback]);
+                    }
                 }
 
                 return response()->json(['data' => $turn->orderBy('id')->get(['id', 'role', 'content'])]);
