@@ -50,8 +50,8 @@ class ProfitByCategory extends Component
             ->join('categories', 'products.category_id', '=', 'categories.id')
             ->selectRaw('
                 categories.name as category_name,
-                SUM(sale_items.subtotal) as total_revenue,
-                SUM(sale_items.subtotal - (sale_items.unit_cost * sale_items.quantity)) as total_profit
+                SUM(CASE WHEN sales.is_gift = 1 THEN 0 ELSE sale_items.subtotal END) as total_revenue,
+                SUM((CASE WHEN sales.is_gift = 1 THEN 0 ELSE sale_items.subtotal END) - (sale_items.unit_cost * sale_items.quantity)) as total_profit
             ')
             ->where('sales.created_at', '>=', $startDate)
             ->where('sales.created_at', '<=', $endDate)

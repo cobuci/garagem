@@ -134,8 +134,8 @@ class SalesByPeriod extends Component
 
     private function getSelectRaw(string $groupBy): string
     {
-        $totalSales = 'SUM(subtotal) as total_sales';
-        $totalProfit = 'SUM(subtotal - (unit_cost * quantity)) as total_profit';
+        $totalSales = 'SUM(CASE WHEN sales.is_gift = 1 THEN 0 ELSE sale_items.subtotal END) as total_sales';
+        $totalProfit = 'SUM((CASE WHEN sales.is_gift = 1 THEN 0 ELSE sale_items.subtotal END) - (sale_items.unit_cost * sale_items.quantity)) as total_profit';
 
         return match ($groupBy) {
             'hour'  => "DATE_FORMAT(sales.created_at, '%H:00') as period_label, DATE_FORMAT(sales.created_at, '%H') as sort_key, {$totalSales}, {$totalProfit}",

@@ -124,10 +124,10 @@
                                         {{ $item->quantity }}
                                     </td>
                                     <td class="px-3.5 py-2.5 text-right text-gray-700 dark:text-gray-300 tabular-nums">
-                                        R$ {{ number_format($item->unit_price, 2, ',', '.') }}
+                                        R$ {{ number_format($selectedSale->is_gift ? 0 : $item->unit_price, 2, ',', '.') }}
                                     </td>
                                     <td class="px-3.5 py-2.5 text-right font-medium text-gray-900 dark:text-white tabular-nums">
-                                        R$ {{ number_format($item->subtotal, 2, ',', '.') }}
+                                        R$ {{ number_format($selectedSale->is_gift ? 0 : $item->subtotal, 2, ',', '.') }}
                                     </td>
                                 </tr>
                             @endforeach
@@ -146,11 +146,11 @@
                     <div class="flex justify-between text-sm">
                         <span class="text-gray-500 dark:text-gray-400">{{ __('sales.subtotal') }}</span>
                         <span class="text-gray-900 dark:text-white font-medium tabular-nums">
-                            R$ {{ number_format($selectedSale->items->sum('subtotal'), 2, ',', '.') }}
+                            R$ {{ number_format($selectedSale->is_gift ? 0 : $selectedSale->items->sum('subtotal'), 2, ',', '.') }}
                         </span>
                     </div>
 
-                    @if($selectedSale->discount_amount > 0)
+                    @if(! $selectedSale->is_gift && $selectedSale->discount_amount > 0)
                         <div class="flex justify-between text-sm">
                             <span class="text-gray-500 dark:text-gray-400">{{ __('sales.discount') }}</span>
                             <span class="text-red-600 dark:text-red-400 font-medium tabular-nums">
@@ -159,7 +159,7 @@
                         </div>
                     @endif
 
-                    @if($selectedSale->fee_amount > 0)
+                    @if(! $selectedSale->is_gift && $selectedSale->fee_amount > 0)
                         <div class="flex justify-between text-sm">
                             <span class="text-gray-500 dark:text-gray-400">
                                 {{ $selectedSale->pass_fee_to_customer ? __('sales.fee_addition') : __('sales.fee_deduction') }} ({{ $selectedSale->fee_percentage }}%)

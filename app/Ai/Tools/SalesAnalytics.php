@@ -73,7 +73,7 @@ class SalesAnalytics implements Tool
             $cancelled = $this->sales($args)->where('status', 'cancelled')->count();
             $cost = $db->table('sale_items')
                 ->join('sales', 'sales.id', '=', 'sale_items.sale_id')
-                ->where('sales.status', 'paid')->where('sales.is_gift', false)
+                ->where('sales.status', 'paid')
                 ->when(isset($args['start_date']), fn (Builder $query) => $this->applyPeriod($query, $args))
                 ->selectRaw('COALESCE(SUM(sale_items.unit_cost * sale_items.quantity), 0) AS cost_cents')
                 ->value('cost_cents');

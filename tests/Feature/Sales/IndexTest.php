@@ -76,6 +76,31 @@ test('can show sale details', function () {
         ->assertSet('selectedSale.id', $sale->id);
 });
 
+test('gift sale details show zero revenue for each item', function () {
+    $product = Product::factory()->create(['name' => 'Água de Cortesia']);
+    $sale = Sale::factory()->create([
+        'status'       => SaleStatus::Paid,
+        'is_gift'      => true,
+        'total_amount' => 0,
+        'net_amount'   => 0,
+    ]);
+    $sale->items()->delete();
+    $sale->items()->create([
+        'product_id' => $product->id,
+        'quantity'   => 1,
+        'unit_price' => 16,
+        'unit_cost'  => 8,
+        'subtotal'   => 16,
+    ]);
+
+    Livewire::actingAs($this->user)
+        ->test(Index::class)
+        ->call('showDetails', $sale->id)
+        ->assertSee(__('sales.gift'))
+        ->assertSee('R$ 0,00')
+        ->assertDontSee('R$ 16,00');
+});
+
 test('it returns 403 when marking as paid without permission', function () {
     $userWithoutPermission = User::factory()->create();
     $userWithoutPermission->givePermissionTo(Permission::ViewSale->value);

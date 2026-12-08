@@ -103,3 +103,32 @@ test('invoice view shows fee when fee is passed to customer', function () {
         ->toContain(__('sales.fee') . ' (3.5%)')
         ->toContain('+ R$ 3,50');
 });
+
+test('gift invoice shows zero item prices and subtotal', function () {
+    $product = Product::factory()->create(['name' => 'Água de Cortesia']);
+    $sale = Sale::factory()->create([
+        'status'       => 'paid',
+        'is_gift'      => true,
+        'total_amount' => 0,
+        'net_amount'   => 0,
+    ]);
+    $sale->items()->delete();
+    $sale->items()->create([
+        'product_id' => $product->id,
+        'quantity'   => 1,
+        'unit_price' => 16,
+        'unit_cost'  => 8,
+        'subtotal'   => 16,
+    ]);
+    $sale->load(['customer', 'items.product']);
+
+    $html = view('pdf.invoice', [
+        'sale'     => $sale,
+        'settings' => Setting::singleton(),
+    ])->render();
+
+    expect($html)
+        ->toContain(__('sales.gift'))
+        ->toContain('R$ 0,00')
+        ->not->toContain('R$ 16,00');
+});

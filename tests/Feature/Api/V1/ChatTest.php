@@ -190,6 +190,29 @@ it('summarizes only matching commercial data', function () {
     expect($tool->handle(new ToolRequest(['query' => 'sales'])))->toContain('Invalid query arguments');
 });
 
+it('counts gift orders separately, reports zero gift revenue and retains their cost', function () {
+    app('db')->extend('chat_fixture', fn () => DB::connection());
+    config(['database.connections.chat_reader' => ['driver' => 'chat_fixture']]);
+    $product = Product::factory()->create();
+
+    $paidSale = Sale::factory()->make(['status' => 'paid', 'total_amount' => 100, 'net_amount' => 100]);
+    Sale::withoutEvents(fn () => $paidSale->save());
+    SaleItem::query()->create(['sale_id' => $paidSale->id, 'product_id' => $product->id, 'quantity' => 1, 'unit_price' => 100, 'unit_cost' => 40, 'subtotal' => 100]);
+
+    $giftSale = Sale::factory()->make(['status' => 'paid', 'is_gift' => true, 'total_amount' => 0, 'net_amount' => 0]);
+    Sale::withoutEvents(fn () => $giftSale->save());
+    SaleItem::query()->create(['sale_id' => $giftSale->id, 'product_id' => $product->id, 'quantity' => 1, 'unit_price' => 50, 'unit_cost' => 20, 'subtotal' => 50]);
+
+    $summary = json_decode((new SalesAnalytics)->handle(new ToolRequest(['query' => 'summary'])), true);
+
+    expect($summary['paid_sales']['orders'])->toBe(1)
+        ->and($summary['paid_sales']['net_cents'])->toBe(10000)
+        ->and($summary['paid_sales']['item_cost_cents'])->toBe(6000)
+        ->and($summary['paid_sales']['estimated_gross_profit_cents'])->toBe(4000)
+        ->and($summary['gift_orders'])->toBe(1)
+        ->and($summary['active_sales']['orders'])->toBe(2);
+});
+
 it('returns the most recent non-cancelled sale with its items', function () {
     app('db')->extend('chat_fixture', fn () => DB::connection());
     config(['database.connections.chat_reader' => ['driver' => 'chat_fixture']]);
@@ -226,6 +249,36 @@ it('returns the most recent non-cancelled sale with its items', function () {
             'unit_price_cents' => 2500,
             'subtotal_cents'   => 5000,
         ]);
+});
+
+it('returns courtesy items with zero price and identifies the sale as a gift', function () {
+    app('db')->extend('chat_fixture', fn () => DB::connection());
+    config(['database.connections.chat_reader' => ['driver' => 'chat_fixture']]);
+    $product = Product::factory()->create(['name' => 'Água Cortesia']);
+    $giftSale = Sale::factory()->make([
+        'status'       => 'paid',
+        'is_gift'      => true,
+        'total_amount' => 0,
+        'net_amount'   => 0,
+        'created_at'   => now(),
+    ]);
+    Sale::withoutEvents(fn () => $giftSale->save());
+    SaleItem::query()->create([
+        'sale_id'    => $giftSale->id,
+        'product_id' => $product->id,
+        'quantity'   => 2,
+        'unit_price' => 16,
+        'unit_cost'  => 8,
+        'subtotal'   => 32,
+    ]);
+
+    $result = json_decode((new CommercialSummary)->handle(new ToolRequest(['query' => 'latest_sale'])), true);
+
+    expect($result['sale']['status'])->toBe('Cortesia')
+        ->and($result['sale']['is_gift'])->toBeTrue()
+        ->and($result['sale']['items'][0]['quantity'])->toBe(2)
+        ->and($result['sale']['items'][0]['unit_price_cents'])->toBe(0)
+        ->and($result['sale']['items'][0]['subtotal_cents'])->toBe(0);
 });
 
 it('reports when no non-cancelled sale exists', function () {
@@ -377,6 +430,42 @@ it('returns customer purchase insights without exposing contact details', functi
         ->and((new CustomerInsights)->handle(new ToolRequest([
             'query' => 'search', 'include_contact' => true,
         ])))->toContain('specific customer');
+});
+
+it('keeps courtesy sales out of customer purchase totals but shows them at zero in history', function () {
+    app('db')->extend('chat_fixture', fn () => DB::connection());
+    config(['database.connections.chat_reader' => ['driver' => 'chat_fixture']]);
+    $customer = Customer::factory()->create(['name' => 'Cliente Cortesia']);
+    $product = Product::factory()->create(['name' => 'Água Cortesia']);
+    $giftSale = Sale::factory()->make([
+        'customer_id' => $customer->id,
+        'status'      => 'paid',
+        'is_gift'     => true,
+        'net_amount'  => 0,
+        'created_at'  => now(),
+    ]);
+    Sale::withoutEvents(fn () => $giftSale->save());
+    SaleItem::query()->create([
+        'sale_id'    => $giftSale->id,
+        'product_id' => $product->id,
+        'quantity'   => 1,
+        'unit_price' => 16,
+        'unit_cost'  => 8,
+        'subtotal'   => 16,
+    ]);
+
+    $search = json_decode((new CustomerInsights)->handle(new ToolRequest([
+        'query' => 'search', 'customer' => 'Cliente Cortesia',
+    ])), true);
+    $history = json_decode((new CustomerInsights)->handle(new ToolRequest([
+        'query' => 'history', 'customer' => 'Cliente Cortesia',
+    ])), true);
+
+    expect($search['customers'][0]['paid_orders'])->toBe(0)
+        ->and($search['customers'][0]['total_paid_cents'])->toBe(0)
+        ->and($history['purchases'][0]['status'])->toBe('Cortesia')
+        ->and($history['purchases'][0]['value_cents'])->toBe(0)
+        ->and($history['purchases'][0]['items'][0]['subtotal_cents'])->toBe(0);
 });
 
 it('explains product sales and returns a customers purchase history', function () {

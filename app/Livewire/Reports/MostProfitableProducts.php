@@ -38,9 +38,9 @@ class MostProfitableProducts extends Component
             ->join('products', 'sale_items.product_id', '=', 'products.id')
             ->selectRaw('
                 products.name as product_name,
-                SUM((sale_items.unit_price - sale_items.unit_cost) * sale_items.quantity) as total_profit,
+                SUM(((CASE WHEN sales.is_gift = 1 THEN 0 ELSE sale_items.unit_price END) - sale_items.unit_cost) * sale_items.quantity) as total_profit,
                 SUM(sale_items.quantity) as total_quantity,
-                AVG(sale_items.unit_price - sale_items.unit_cost) as avg_margin_per_unit
+                AVG((CASE WHEN sales.is_gift = 1 THEN 0 ELSE sale_items.unit_price END) - sale_items.unit_cost) as avg_margin_per_unit
             ')
             ->where('sales.created_at', '>=', $startDate)
             ->where('sales.created_at', '<=', $endDate)

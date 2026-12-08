@@ -79,6 +79,47 @@ test('it can change the period and update data for authorized user', function ()
         ->assertSet('chartDataArray.sales', [50.0]);
 });
 
+test('it keeps gift units in the chart but gives them zero revenue and subtracts their cost', function () {
+    $user = User::factory()->create();
+    $user->assignRole('admin');
+    actingAs($user);
+
+    $product = Product::factory()->create();
+    $regularSale = Sale::query()->create([
+        'status'          => SaleStatus::Paid,
+        'total_amount'    => 100,
+        'discount_amount' => 0,
+        'payment_method'  => 'cash',
+        'created_at'      => now(),
+    ]);
+    $regularSale->items()->create([
+        'product_id' => $product->id,
+        'subtotal'   => 100,
+        'unit_cost'  => 60,
+        'quantity'   => 1,
+        'unit_price' => 100,
+    ]);
+    $giftSale = Sale::query()->create([
+        'status'          => SaleStatus::Paid,
+        'total_amount'    => 0,
+        'discount_amount' => 0,
+        'payment_method'  => 'cash',
+        'is_gift'         => true,
+        'created_at'      => now(),
+    ]);
+    $giftSale->items()->create([
+        'product_id' => $product->id,
+        'subtotal'   => 100,
+        'unit_cost'  => 60,
+        'quantity'   => 1,
+        'unit_price' => 100,
+    ]);
+
+    Livewire::test(SalesByPeriod::class)
+        ->assertSet('chartDataArray.sales', [100.0])
+        ->assertSet('chartDataArray.profit', [-20.0]);
+});
+
 test('it denies access to sales by period for unauthorized user', function () {
     $user = User::factory()->create();
     actingAs($user);
