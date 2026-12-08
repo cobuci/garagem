@@ -14,16 +14,16 @@ class CommercialSummary implements Tool
 {
     public function description(): string
     {
-        return 'Consulta comercial somente leitura: última venda realizada (com data, valor, cliente e itens), resumo de vendas pagas e pendentes por período inclusivo, total a receber ou estoque atual por produto. Valores monetários são armazenados em centavos de BRL. Use query=latest_sale para perguntas sobre a última venda.';
+        return 'Look up the latest active sale with items and buyer, sales totals, receivables or current inventory.';
     }
 
     public function schema(JsonSchema $schema): array
     {
         return [
             'query'      => $schema->string()->enum(['sales', 'receivables', 'inventory', 'latest_sale'])->required(),
-            'start_date' => $schema->string()->description('Data inicial inclusiva no formato YYYY-MM-DD.'),
-            'end_date'   => $schema->string()->description('Data final inclusiva no formato YYYY-MM-DD.'),
-            'product'    => $schema->string()->description('Parte do nome para filtrar o estoque.'),
+            'start_date' => $schema->string()->description('Inclusive start date in YYYY-MM-DD.'),
+            'end_date'   => $schema->string()->description('Inclusive end date in YYYY-MM-DD.'),
+            'product'    => $schema->string()->description('Partial product name for inventory.'),
         ];
     }
 
@@ -31,17 +31,23 @@ class CommercialSummary implements Tool
     {
         $validator = Validator::make($request->all(), [
             'query'      => 'required|in:sales,receivables,inventory,latest_sale',
-            'start_date' => 'required_if:query,sales|date_format:Y-m-d',
-            'end_date'   => 'required_if:query,sales|date_format:Y-m-d|after_or_equal:start_date',
+            'start_date' => 'required_if:query,sales|required_with:end_date|date_format:Y-m-d',
+            'end_date'   => 'required_if:query,sales|required_with:start_date|date_format:Y-m-d|after_or_equal:start_date',
             'product'    => 'sometimes|string|max:100',
         ]);
         if ($validator->fails()) {
-            return 'Parâmetros inválidos. Confira a consulta e as datas.';
+            return 'Invalid query arguments: ' . $validator->errors()->toJson();
         }
         $args = $validator->validated();
         $db = DB::connection('chat_reader');
+        $sales = $db->table('sales');
+        if (isset($args['start_date'])) {
+            $sales->where('sales.created_at', '>=', $args['start_date'])
+                ->where('sales.created_at', '<', Carbon::parse($args['end_date'])->addDay()->startOfDay());
+        }
+
         if ($args['query'] === 'latest_sale') {
-            $sale = $db->table('sales')
+            $sale = $sales
                 ->leftJoin('customers', 'customers.id', '=', 'sales.customer_id')
                 ->whereIn('sales.status', ['paid', 'pending'])
                 ->orderByDesc('sales.created_at')->orderByDesc('sales.id')
@@ -57,7 +63,6 @@ class CommercialSummary implements Tool
             $items = $db->table('sale_items')
                 ->join('products', 'products.id', '=', 'sale_items.product_id')
                 ->where('sale_items.sale_id', $sale->id)
-                ->whereNull('products.deleted_at')
                 ->orderBy('sale_items.id')
                 ->get(['products.name as product', 'sale_items.quantity as quantity', 'sale_items.unit_price as unit_price_cents', 'sale_items.subtotal as subtotal_cents']);
 
@@ -83,13 +88,11 @@ class CommercialSummary implements Tool
 
             return json_encode(['products' => $rows->take(30)->values(), 'has_more' => $rows->count() > 30], JSON_THROW_ON_ERROR);
         }
-        $sales = $db->table('sales');
         if ($args['query'] === 'receivables') {
             return json_encode(['pending_cents' => (int) $sales->where('status', 'pending')->sum('net_amount')], JSON_THROW_ON_ERROR);
         }
         $totals = $sales
             ->whereIn('status', ['paid', 'pending'])
-            ->where('created_at', '>=', $args['start_date'])->where('created_at', '<', Carbon::parse($args['end_date'])->addDay()->startOfDay())
             ->selectRaw('status, SUM(net_amount) AS cents')->groupBy('status')->pluck('cents', 'status');
 
         return json_encode(['start_date' => ChatPresentation::date($args['start_date']), 'end_date' => ChatPresentation::date($args['end_date']), 'paid_cents' => (int) $totals->get('paid'), 'pending_cents' => (int) $totals->get('pending')], JSON_THROW_ON_ERROR);

@@ -68,7 +68,7 @@ class ChatController extends Controller
                             $conversation->delete();
                         }
                         report($error);
-                        abort(503, 'Assistente temporariamente indisponível.');
+                        abort(503, __('chat.unavailable', [], 'pt_BR'));
                     }
 
                     $newMessageIds = $conversation->messages()
@@ -86,8 +86,8 @@ class ChatController extends Controller
                         ]);
 
                         $fallback = $assistantResponse->toolCalls->isNotEmpty()
-                            ? 'Consultei os dados, mas não consegui montar a resposta final. Tente repetir a pergunta com um período mais específico.'
-                            : 'Não consegui gerar uma resposta completa desta vez. Tente enviar a pergunta novamente.';
+                            ? __('chat.incomplete', [], 'pt_BR')
+                            : __('chat.empty', [], 'pt_BR');
 
                         $conversation->messages()
                             ->whereIn('id', $newMessageIds)
@@ -101,7 +101,7 @@ class ChatController extends Controller
                 return response()->json(['data' => $turn->orderBy('id')->get(['id', 'role', 'content'])]);
             });
         } catch (LockTimeoutException) {
-            return response()->json(['message' => 'Esta conversa já está processando outra pergunta. Tente novamente.'], 409);
+            return response()->json(['message' => __('chat.busy', [], 'pt_BR')], 409);
         }
     }
 }
