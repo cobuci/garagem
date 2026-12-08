@@ -13,6 +13,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use Laravel\Ai\Models\Conversation;
+use Laravel\Ai\Responses\Data\FinishReason;
 use Throwable;
 
 class ChatController extends Controller
@@ -75,8 +76,8 @@ class ChatController extends Controller
                         ->orderBy('id')->pluck('id');
                     $conversation->messages()->whereIn('id', $newMessageIds)->update(['request_key' => $data['request_key']]);
 
-                    if (blank($assistantResponse->text)) {
-                        Log::warning('AI assistant returned an empty final response.', [
+                    if (blank($assistantResponse->text) || $assistantResponse->steps->last()?->finishReason === FinishReason::Length) {
+                        Log::warning('AI assistant returned an incomplete final response.', [
                             'conversation_id' => $id,
                             'provider'        => config('ai.agents.garagem.provider'),
                             'model'           => config('ai.agents.garagem.model'),
