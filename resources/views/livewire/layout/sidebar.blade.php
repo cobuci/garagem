@@ -80,7 +80,7 @@
          class="fixed inset-0 bg-gray-600 bg-opacity-75 z-40 lg:hidden"></div>
 
     <div :class="open ? 'translate-x-0' : '-translate-x-full'"
-         class="fixed inset-y-0 left-0 w-64 bg-white dark:bg-gray-800 border-r border-gray-200 dark:border-gray-700 transform lg:translate-x-0 transition duration-300 ease-in-out z-40 flex flex-col h-screen">
+         class="fixed inset-y-0 left-0 w-64 bg-white dark:bg-gray-800 border-r border-gray-200 dark:border-gray-700 transform lg:translate-x-0 transition duration-300 ease-in-out z-40 flex flex-col h-dvh">
 
         <div class="p-6 flex items-center space-x-3">
             <div class="w-8 h-8 bg-indigo-600 rounded-lg flex items-center justify-center shrink-0">
@@ -89,7 +89,7 @@
             <span class="text-xl font-bold text-gray-800 dark:text-white truncate">{{ config('app.name') }}</span>
         </div>
 
-        <nav class="flex-1 px-4 space-y-8 mt-4 overflow-y-auto">
+        <nav class="flex-1 min-h-0 px-4 space-y-8 mt-4 overflow-y-auto overscroll-y-contain touch-pan-y">
             @foreach($this->menuGroups as $group)
                 <div>
                     <h3 class="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-4 px-2">{{ $group['title'] }}</h3>
