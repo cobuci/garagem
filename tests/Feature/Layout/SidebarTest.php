@@ -30,7 +30,9 @@ test('sidebar displays correct menu items for admin', function () {
         ->assertSee(__('sidebar.orders'))
         ->assertSee(__('sidebar.bills_payable'))
         ->assertSee(__('sidebar.banners'))
-        ->assertSee(__('sidebar.reports'));
+        ->assertSee(__('sidebar.reports'))
+        ->assertSee('h-dvh')
+        ->assertSee('min-h-0 px-4 space-y-8 mt-4 overflow-y-auto overscroll-y-contain touch-pan-y');
 });
 
 test('sidebar displays pending mobile sales count badge when pending sales exist', function () {
