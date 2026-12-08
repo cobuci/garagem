@@ -111,6 +111,66 @@ test('it filters top products by period for authorized user', function () {
         ->assertSet('chartDataArray.quantity', [7]); // 2 + 5
 });
 
+test('it includes pending quantities and gives gifts zero revenue while retaining their cost', function () {
+    $user = User::factory()->create();
+    $user->assignRole('admin');
+    actingAs($user);
+
+    $product = Product::factory()->create(['name' => 'Water']);
+
+    $pendingSale = Sale::query()->create([
+        'status'          => SaleStatus::Pending,
+        'total_amount'    => 32,
+        'discount_amount' => 0,
+        'payment_method'  => 'cash',
+        'created_at'      => now(),
+    ]);
+    $pendingSale->items()->create([
+        'product_id' => $product->id,
+        'quantity'   => 2,
+        'unit_price' => 16,
+        'unit_cost'  => 10,
+        'subtotal'   => 32,
+    ]);
+
+    $giftSale = Sale::query()->create([
+        'status'          => SaleStatus::Paid,
+        'total_amount'    => 0,
+        'discount_amount' => 0,
+        'payment_method'  => 'cash',
+        'is_gift'         => true,
+        'created_at'      => now(),
+    ]);
+    $giftSale->items()->create([
+        'product_id' => $product->id,
+        'quantity'   => 1,
+        'unit_price' => 16,
+        'unit_cost'  => 10,
+        'subtotal'   => 16,
+    ]);
+
+    $paidSale = Sale::query()->create([
+        'status'          => SaleStatus::Paid,
+        'total_amount'    => 19,
+        'discount_amount' => 0,
+        'payment_method'  => 'cash',
+        'created_at'      => now(),
+    ]);
+    $paidSale->items()->create([
+        'product_id' => $product->id,
+        'quantity'   => 1,
+        'unit_price' => 19,
+        'unit_cost'  => 10,
+        'subtotal'   => 19,
+    ]);
+
+    Livewire::test(TopProducts::class)
+        ->assertSet('chartDataArray.quantity', [4])
+        ->assertSet('chartDataArray.revenue', [51.0])
+        ->assertSet('chartDataArray.cost', [40.0])
+        ->assertSet('chartDataArray.profit', [11.0]);
+});
+
 test('it denies access to top products for unauthorized user', function () {
     $user = User::factory()->create();
     actingAs($user);

@@ -39,9 +39,9 @@ class TopProducts extends Component
             ->selectRaw('
                 products.name as product_name,
                 SUM(sale_items.quantity) as total_quantity,
-                SUM(sale_items.subtotal) as total_revenue,
+                SUM(CASE WHEN sales.is_gift = 1 THEN 0 ELSE sale_items.subtotal END) as total_revenue,
                 SUM(sale_items.unit_cost * sale_items.quantity) as total_cost,
-                SUM(sale_items.subtotal - (sale_items.unit_cost * sale_items.quantity)) as total_profit
+                SUM((CASE WHEN sales.is_gift = 1 THEN 0 ELSE sale_items.subtotal END) - (sale_items.unit_cost * sale_items.quantity)) as total_profit
             ')
             ->where('sales.created_at', '>=', $startDate)
             ->where('sales.created_at', '<=', $endDate)
