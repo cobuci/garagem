@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api\V1;
 
+use App\Actions\Agent\RecordAgentUsage;
 use App\Ai\Agents\GaragemAssistant;
 use App\Http\Controllers\Controller;
 use Illuminate\Contracts\Cache\LockTimeoutException;
@@ -109,6 +110,12 @@ class ChatController extends Controller
                         ->when($lastMessageId, fn (Builder $query) => $query->where('id', '>', $lastMessageId))
                         ->orderBy('id')->pluck('id');
                     $conversation->messages()->whereIn('id', $newMessageIds)->update(['request_key' => $data['request_key']]);
+
+                    try {
+                        resolve(RecordAgentUsage::class)->handle($assistantResponse, $user, $id, $data['request_key']);
+                    } catch (Throwable $error) {
+                        report($error);
+                    }
 
                     if (blank($assistantResponse->text) || $assistantResponse->steps->last()?->finishReason === FinishReason::Length) {
                         Log::warning('AI assistant returned an incomplete final response.', [
