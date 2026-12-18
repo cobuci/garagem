@@ -54,10 +54,13 @@ it('caps chat context messages while allowing a smaller configured window', func
     $method = new ReflectionMethod($agent, 'maxConversationMessages');
 
     config(['ai.agents.garagem.context_messages' => 100]);
-    expect($method->invoke($agent))->toBe(24);
+    expect($method->invoke($agent))->toBe(10);
 
-    config(['ai.agents.garagem.context_messages' => 12]);
-    expect($method->invoke($agent))->toBe(12);
+    config(['ai.agents.garagem.context_messages' => 8]);
+    expect($method->invoke($agent))->toBe(8);
+
+    config(['ai.agents.garagem.context_messages' => 1]);
+    expect($method->invoke($agent))->toBe(2);
 });
 
 it('limits agent tool steps and response tokens to control runaway usage', function () {
@@ -65,7 +68,7 @@ it('limits agent tool steps and response tokens to control runaway usage', funct
     $tokens = (new ReflectionClass(GaragemAssistant::class))->getAttributes(MaxTokens::class)[0]->newInstance();
 
     expect($steps->value)->toBe(5)
-        ->and($tokens->value)->toBe(3200);
+        ->and($tokens->value)->toBe(12_000);
 });
 
 it('defaults the chat agent to Gemini 3.6 Flash', function () {
@@ -555,6 +558,55 @@ it('explains product sales and returns a customers purchase history', function (
         ->and($history['found'])->toBeTrue()
         ->and($history['purchases'])->toHaveCount(1)
         ->and(collect($history['purchases'][0]['items'])->pluck('product'))->toContain('Chá da Serra');
+});
+
+it('returns exact pending customer totals and paginates the customer list', function () {
+    app('db')->extend('chat_fixture', fn () => DB::connection());
+    config(['database.connections.chat_reader' => ['driver' => 'chat_fixture']]);
+
+    $firstCustomer = Customer::factory()->create(['name' => 'Ana Compradora']);
+    $secondCustomer = Customer::factory()->create(['name' => 'Bia Compradora']);
+
+    foreach ([
+        [$firstCustomer, 50.25],
+        [$secondCustomer, 25.50],
+        [$secondCustomer, 10.00],
+    ] as [$customer, $amount]) {
+        $sale = Sale::factory()->make([
+            'customer_id' => $customer->id,
+            'status'      => 'pending',
+            'is_gift'     => false,
+            'net_amount'  => $amount,
+        ]);
+        Sale::withoutEvents(fn () => $sale->save());
+    }
+
+    $firstPage = json_decode((new SalesAnalytics)->handle(new ToolRequest([
+        'query'  => 'sales_by_customer',
+        'status' => 'pending',
+        'limit'  => 1,
+    ])), true);
+    $secondPage = json_decode((new SalesAnalytics)->handle(new ToolRequest([
+        'query'  => 'sales_by_customer',
+        'status' => 'pending',
+        'limit'  => 1,
+        'page'   => 2,
+    ])), true);
+
+    expect($firstPage['summary'])->toBe([
+        'total_customers'   => 2,
+        'total_orders'      => 3,
+        'total_sales_cents' => 8575,
+    ])
+        ->and($firstPage['has_more'])->toBeTrue()
+        ->and($firstPage['next_page'])->toBe(2)
+        ->and($firstPage['customers'])->toHaveCount(1)
+        ->and($firstPage['customers'][0]['customer'])->toBe('Ana Compradora')
+        ->and($secondPage['summary'])->toBe($firstPage['summary'])
+        ->and($secondPage['has_more'])->toBeFalse()
+        ->and($secondPage['next_page'])->toBeNull()
+        ->and($secondPage['customers'])->toHaveCount(1)
+        ->and($secondPage['customers'][0]['customer'])->toBe('Bia Compradora');
 });
 
 it('reports product quantities across paid, pending, gift and cancelled sales', function () {

@@ -15,15 +15,17 @@ class SalesAnalytics implements Tool
 {
     public function description(): string
     {
-        return 'Analyze sales totals, product quantities by status, weighted product prices, customer and payment rankings, monthly trends or individual sale items. Money is in BRL cents.';
+        return 'Analyze sales totals, product quantities by status, weighted product prices, customer and payment rankings, monthly trends or individual sale items. Use sales_by_customer with status=pending for questions like "who still owes", "how much each customer owes", or "pending customers". Customer results include exact overall totals and pagination. Money is in BRL cents.';
     }
 
     public function schema(JsonSchema $schema): array
     {
         return [
-            'query'            => $schema->string()->enum(['summary', 'sales_by_month', 'sales_by_product', 'product_units_by_status', 'sales_by_customer', 'sales_by_payment', 'sale_item_details'])->required(),
+            'query' => $schema->string()->enum(['summary', 'sales_by_month', 'sales_by_product', 'product_units_by_status', 'sales_by_customer', 'sales_by_payment', 'sale_item_details'])
+                ->description('Use sales_by_customer with status=pending for customer debts, receivables, or informal phrases such as "quem ainda deve" and "o que cada um está devendo".')
+                ->required(),
             'sale_id'          => $schema->integer()->min(1)->description('Exact order ID for sale_item_details.'),
-            'page'             => $schema->integer()->min(1)->description('Page of matching transaction items. Starts at 1.'),
+            'page'             => $schema->integer()->min(1)->description('Page of matching transaction items or customer groups. Starts at 1.'),
             'price_comparison' => $schema->string()->enum(['gt', 'gte', 'eq', 'lt', 'lte'])->description('Unit price comparison for sale_item_details: strict or inclusive bounds, or equality.'),
             'unit_price_cents' => $schema->integer()->min(0)->description('Unit price in BRL cents, paired with price_comparison.'),
             'start_date'       => $schema->string()->description('Inclusive start date in YYYY-MM-DD.'),
@@ -41,7 +43,7 @@ class SalesAnalytics implements Tool
         $validator = Validator::make($request->all(), [
             'query'            => 'required|in:summary,sales_by_month,sales_by_product,product_units_by_status,sales_by_customer,sales_by_payment,sale_item_details',
             'sale_id'          => 'sometimes|integer|min:1|prohibited_unless:query,sale_item_details',
-            'page'             => 'sometimes|integer|min:1|max:1000000|prohibited_unless:query,sale_item_details',
+            'page'             => 'sometimes|integer|min:1|max:1000000|prohibited_unless:query,sale_item_details,sales_by_customer',
             'price_comparison' => 'required_with:unit_price_cents|prohibited_unless:query,sale_item_details|in:gt,gte,eq,lt,lte',
             'unit_price_cents' => 'required_with:price_comparison|prohibited_unless:query,sale_item_details|integer|min:0',
             'start_date'       => 'required_with:end_date|date_format:Y-m-d',
@@ -169,16 +171,24 @@ class SalesAnalytics implements Tool
         }
 
         if ($args['query'] === 'sales_by_customer') {
-            $query = $db->table('sales')
+            $customerSales = $db->table('sales')
                 ->join('customers', 'customers.id', '=', 'sales.customer_id')
                 ->whereNull('customers.deleted_at')->tap(fn (Builder $q) => $this->filterStatus($q, $args))
                 ->when(isset($args['start_date']), fn (Builder $query) => $this->applyPeriod($query, $args))
-                ->when(isset($args['search']), fn (Builder $query) => $query->whereLike('customers.name', '%' . $args['search'] . '%'))
-                ->selectRaw('customers.id AS customer_id, customers.name AS customer, COUNT(sales.id) AS orders, SUM(sales.net_amount) AS total_sales_cents, AVG(sales.net_amount) AS average_ticket_cents, MAX(sales.created_at) AS last_purchase')
-                ->groupBy('customers.id', 'customers.name')
-                ->orderByDesc('total_sales_cents')->orderBy('customers.name')->limit($limit)->get();
+                ->when(isset($args['search']), fn (Builder $query) => $query->whereLike('customers.name', '%' . $args['search'] . '%'));
 
-            $customers = $query->map(fn ($row): array => [
+            $summary = (clone $customerSales)->selectRaw(
+                'COUNT(DISTINCT customers.id) AS total_customers, COUNT(sales.id) AS total_orders, COALESCE(SUM(CASE WHEN sales.is_gift = 1 THEN 0 ELSE sales.net_amount END), 0) AS total_sales_cents',
+            )->first();
+
+            $page = (int) ($args['page'] ?? 1);
+            $query = (clone $customerSales)
+                ->selectRaw('customers.id AS customer_id, customers.name AS customer, COUNT(sales.id) AS orders, SUM(CASE WHEN sales.is_gift = 1 THEN 0 ELSE sales.net_amount END) AS total_sales_cents, AVG(CASE WHEN sales.is_gift = 1 THEN NULL ELSE sales.net_amount END) AS average_ticket_cents, MAX(sales.created_at) AS last_purchase')
+                ->groupBy('customers.id', 'customers.name')
+                ->orderByDesc('total_sales_cents')->orderBy('customers.name')->offset(($page - 1) * $limit)->limit($limit + 1)->get();
+
+            $hasMore = $query->count() > $limit;
+            $customers = $query->take($limit)->map(fn ($row): array => [
                 'customer_id'          => (int) $row->customer_id,
                 'customer'             => $row->customer,
                 'orders'               => (int) $row->orders,
@@ -187,7 +197,18 @@ class SalesAnalytics implements Tool
                 'last_purchase'        => ChatPresentation::dateTime($row->last_purchase),
             ])->values();
 
-            return $this->json(['period' => $this->period($args), 'sorted_by' => 'sales_value', 'customers' => $customers]);
+            return $this->json([
+                'period'    => $this->period($args),
+                'sorted_by' => 'sales_value',
+                'summary'   => [
+                    'total_customers'   => (int) $summary->total_customers,
+                    'total_orders'      => (int) $summary->total_orders,
+                    'total_sales_cents' => (int) $summary->total_sales_cents,
+                ],
+                'has_more'  => $hasMore,
+                'next_page' => $hasMore ? $page + 1 : null,
+                'customers' => $customers,
+            ]);
         }
 
         $payments = $this->sales($args)->tap(fn (Builder $q) => $this->filterStatus($q, $args))

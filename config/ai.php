@@ -25,7 +25,7 @@ return [
         'garagem' => [
             'provider'         => env('GARAGEM_AGENT_PROVIDER', 'gemini'),
             'model'            => env('GARAGEM_AGENT_MODEL', 'gemini-3.6-flash'),
-            'context_messages' => env('GARAGEM_AGENT_CONTEXT_MESSAGES', 24),
+            'context_messages' => env('GARAGEM_AGENT_CONTEXT_MESSAGES', 10),
             'usd_brl_rate'     => (float) env('GARAGEM_AGENT_USD_BRL_RATE', 5.7256),
             'pricing'          => [
                 'gemini-3.6-flash' => [
