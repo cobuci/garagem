@@ -11,7 +11,7 @@ class DatabaseSeeder extends Seeder
     public function run(): void
     {
         $this->call(RolesAndPermissionsSeeder::class);
-        $this->call(ChangelogV110Seeder::class);
+        $this->call(ChangelogV130Seeder::class);
 
         User::factory()->create([
             'name'  => 'Victor Cobuci',

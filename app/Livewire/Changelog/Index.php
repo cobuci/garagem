@@ -30,6 +30,7 @@ class Index extends Component
     public const SEEDERS = [
         'ChangelogV100Seeder' => 'v1.0.0 — Novas Métricas, Abas em Relatórios e Melhorias',
         'ChangelogV110Seeder' => 'v1.1.0 — Novo Dashboard e Métricas de Vendas',
+        'ChangelogV130Seeder' => 'v1.3.0 — Agente de IA para o seu negócio',
     ];
 
     public function mount(): void

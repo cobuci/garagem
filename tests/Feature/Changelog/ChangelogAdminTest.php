@@ -39,6 +39,19 @@ it('shows empty state when no changelogs', function () {
         ->assertSee(__('changelog.admin.empty'));
 });
 
+it('lists and runs the AI agent release seeder', function () {
+    Livewire::test(Index::class)
+        ->assertSee('v1.3.0 — Agente de IA para o seu negócio')
+        ->set('selectedSeeder', 'ChangelogV130Seeder')
+        ->call('runSeeder')
+        ->assertSet('selectedSeeder', '');
+
+    $this->assertDatabaseHas('changelogs', [
+        'version' => '1.3.0',
+        'title'   => 'Agente de IA para o seu negócio',
+    ]);
+});
+
 it('can create a changelog', function () {
     Livewire::test(Form::class)
         ->set('version', '2.0.0')
