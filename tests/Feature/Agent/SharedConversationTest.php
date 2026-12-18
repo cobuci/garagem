@@ -4,7 +4,10 @@ use App\Ai\Agents\GaragemAssistant;
 use App\Models\User;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 use Laravel\Ai\Messages\ToolResultMessage;
+use Laravel\Ai\Models\Conversation;
+use Laravel\Ai\Models\ConversationMessage;
 use Laravel\Ai\Responses\Data\ToolCall;
 
 it('shares the same conversation context when alternating between web and mobile', function () {
@@ -99,4 +102,68 @@ it('continues a shared mobile conversation after the web agent creates a PDF', f
         ])
         ->assertOk()
         ->assertJsonPath('data.1.content', 'A conversa continua normalmente pelo mobile.');
+});
+
+it('renames only the authenticated users conversation and validates the title', function () {
+    $user = User::factory()->create();
+    $conversation = Conversation::create([
+        'id'               => 'renamablechat0001',
+        'participant_type' => $user->getMorphClass(),
+        'participant_id'   => $user->id,
+        'title'            => 'Nome original',
+    ]);
+
+    $this->actingAs($user)
+        ->patchJson(route('agent.conversations.update', ['id' => $conversation->id]), ['title' => 'Relatório de vendas'])
+        ->assertOk()
+        ->assertJsonPath('data.title', 'Relatório de vendas');
+
+    $this->assertDatabaseHas('agent_conversations', [
+        'id'    => $conversation->id,
+        'title' => 'Relatório de vendas',
+    ]);
+
+    $this->actingAs(User::factory()->create())
+        ->patchJson(route('agent.conversations.update', ['id' => $conversation->id]), ['title' => 'Acesso indevido'])
+        ->assertNotFound();
+
+    $this->actingAs($user)
+        ->patchJson(route('agent.conversations.update', ['id' => $conversation->id]), ['title' => str_repeat('a', 71)])
+        ->assertUnprocessable();
+});
+
+it('deletes an owned conversation and its messages', function () {
+    $user = User::factory()->create();
+    $conversation = Conversation::create([
+        'id'               => 'deletablechat0001',
+        'participant_type' => $user->getMorphClass(),
+        'participant_id'   => $user->id,
+        'title'            => 'Conversa para excluir',
+    ]);
+    $message = ConversationMessage::create([
+        'id'               => (string) Str::uuid7(now()),
+        'conversation_id'  => $conversation->id,
+        'participant_type' => $user->getMorphClass(),
+        'participant_id'   => $user->id,
+        'agent'            => GaragemAssistant::class,
+        'role'             => 'assistant',
+        'content'          => 'Mensagem da conversa',
+        'attachments'      => [],
+        'tool_calls'       => [],
+        'tool_results'     => [],
+        'usage'            => [],
+        'meta'             => [],
+    ]);
+
+    $this->actingAs(User::factory()->create())
+        ->deleteJson(route('agent.conversations.destroy', ['id' => $conversation->id]))
+        ->assertNotFound();
+
+    $this->actingAs($user)
+        ->deleteJson(route('agent.conversations.destroy', ['id' => $conversation->id]))
+        ->assertOk()
+        ->assertJsonPath('data.id', $conversation->id);
+
+    $this->assertDatabaseMissing('agent_conversations', ['id' => $conversation->id]);
+    $this->assertDatabaseMissing('agent_conversation_messages', ['id' => $message->id]);
 });

@@ -10,15 +10,25 @@ uses(RefreshDatabase::class);
 it('renders the web agent for an authenticated user', function () {
     $user = User::factory()->create();
 
-    $this->actingAs($user)
-        ->get(route('agent.index'))
+    $response = $this->actingAs($user)
+        ->get(route('agent.index'));
+
+    $response
         ->assertOk()
         ->assertSee(__('chat.agent_title'))
         ->assertSee(__('chat.welcome_title'))
         ->assertSee(__('chat.message_placeholder'))
+        ->assertSee(__('chat.conversation_rename'))
+        ->assertSee(__('chat.conversation_delete'))
+        ->assertSee(__('chat.conversation_delete_confirm'))
+        ->assertSee('data-toggle-history', escape: false)
+        ->assertSee('data-new-chat', escape: false)
+        ->assertDontSee('data-new-chat-secondary', escape: false)
         ->assertSee('h-dvh overflow-hidden')
         ->assertSee('data-messages class="min-h-0 flex-1 space-y-4 overflow-y-auto', escape: false)
         ->assertSee(route('agent.conversations.index'), escape: false);
+
+    expect(substr_count((string) $response->getContent(), 'data-toggle-history'))->toBe(2);
 });
 
 it('requires authentication for the agent page and conversation endpoints', function () {

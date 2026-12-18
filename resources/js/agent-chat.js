@@ -7,17 +7,53 @@ function element(tag, className, text) {
     return node;
 }
 
-function formatDate(value, fallback) {
+function createIconButton(label, className, pathData) {
+    const button = element('button', className);
+    const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+
+    button.type = 'button';
+    button.setAttribute('aria-label', label);
+    button.title = label;
+    icon.setAttribute('viewBox', '0 0 24 24');
+    icon.setAttribute('fill', 'none');
+    icon.setAttribute('stroke', 'currentColor');
+    icon.setAttribute('stroke-width', '1.8');
+    icon.setAttribute('stroke-linecap', 'round');
+    icon.setAttribute('stroke-linejoin', 'round');
+    icon.setAttribute('aria-hidden', 'true');
+    icon.classList.add('h-4', 'w-4');
+    path.setAttribute('d', pathData);
+    icon.append(path);
+    button.append(icon);
+
+    return button;
+}
+
+function formatRelativeDate(value, fallback) {
     if (!value) return fallback;
 
     const date = new Date(value);
 
     if (Number.isNaN(date.getTime())) return fallback;
 
-    return new Intl.DateTimeFormat(document.documentElement.lang || 'pt-BR', {
-        dateStyle: 'short',
-        timeStyle: 'short',
-    }).format(date);
+    const seconds = Math.round((date.getTime() - Date.now()) / 1000);
+    const absoluteSeconds = Math.abs(seconds);
+    const units = [
+        { limit: 60, divisor: 1, unit: 'second' },
+        { limit: 3600, divisor: 60, unit: 'minute' },
+        { limit: 86400, divisor: 3600, unit: 'hour' },
+        { limit: 604800, divisor: 86400, unit: 'day' },
+        { limit: 2592000, divisor: 604800, unit: 'week' },
+        { limit: 31536000, divisor: 2592000, unit: 'month' },
+        { limit: Infinity, divisor: 31536000, unit: 'year' },
+    ];
+    const { divisor, unit } = units.find(({ limit }) => absoluteSeconds < limit);
+
+    return new Intl.RelativeTimeFormat(document.documentElement.lang || 'pt-BR', {
+        numeric: 'auto',
+        style: 'short',
+    }).format(Math.round(seconds / divisor), unit);
 }
 
 function renderInline(text) {
@@ -183,6 +219,18 @@ function initializeAgentChat(root) {
     const historyPanel = root.querySelector('[data-history-panel]');
     const historyList = root.querySelector('[data-history-list]');
     const historyMore = root.querySelector('[data-history-more]');
+    const historyToggleButtons = [...root.querySelectorAll('[data-toggle-history]')];
+    const historyCollapseToggle = root.querySelector('[data-toggle-history="collapse"]');
+    const historyExpandToggle = root.querySelector('[data-toggle-history="expand"]');
+    const conversationDialog = root.querySelector('[data-conversation-dialog]');
+    const conversationDialogForm = root.querySelector('[data-conversation-dialog-form]');
+    const dialogTitle = root.querySelector('[data-dialog-title]');
+    const dialogDescription = root.querySelector('[data-dialog-description]');
+    const dialogNameField = root.querySelector('[data-dialog-name-field]');
+    const dialogInput = root.querySelector('[data-dialog-input]');
+    const dialogError = root.querySelector('[data-dialog-error]');
+    const dialogCancel = root.querySelector('[data-dialog-cancel]');
+    const dialogConfirm = root.querySelector('[data-dialog-confirm]');
     const chatPanel = root.querySelector('[data-chat-panel]');
     const chatTitle = root.querySelector('[data-chat-title]');
     const messagesPanel = root.querySelector('[data-messages]');
@@ -212,6 +260,12 @@ function initializeAgentChat(root) {
     let speechRecognition = null;
     let voicePrefix = '';
     let isListening = false;
+    let dialogAction = null;
+    let dialogConversation = null;
+    let dialogReturnFocus = null;
+    let dialogSubmitting = false;
+    let historyCollapsed = false;
+    let isChatShowing = false;
 
     function replaceId(urlTemplate, id) {
         return urlTemplate.replace('__ID__', encodeURIComponent(id));
@@ -225,7 +279,7 @@ function initializeAgentChat(root) {
                 Accept: 'application/json',
                 'X-Requested-With': 'XMLHttpRequest',
                 ...(options.body ? { 'Content-Type': 'application/json' } : {}),
-                ...(options.method === 'POST' ? { 'X-CSRF-TOKEN': root.dataset.csrf } : {}),
+                ...(['POST', 'PATCH', 'DELETE'].includes(options.method) ? { 'X-CSRF-TOKEN': root.dataset.csrf } : {}),
                 ...options.headers,
             },
         });
@@ -361,9 +415,42 @@ function initializeAgentChat(root) {
         });
     }
 
-    function showChat(show) {
-        historyPanel.classList.toggle('hidden', show);
+    function updateHistoryVisibility() {
+        const isDesktop = window.matchMedia('(min-width: 1024px)').matches;
+        const isMobileChatView = isChatShowing && !isDesktop;
+
+        historyPanel.classList.toggle('hidden', isMobileChatView);
         historyPanel.classList.toggle('lg:flex', true);
+        historyPanel.classList.toggle('lg:w-80', !historyCollapsed);
+        historyPanel.classList.toggle('lg:w-0', historyCollapsed);
+        historyPanel.classList.toggle('lg:opacity-0', historyCollapsed);
+        historyPanel.classList.toggle('lg:pointer-events-none', historyCollapsed);
+        historyPanel.classList.toggle('lg:border-r-0', historyCollapsed);
+        historyPanel.setAttribute('aria-hidden', String(historyCollapsed || isMobileChatView));
+        historyPanel.inert = historyCollapsed || isMobileChatView;
+
+        const label = historyCollapsed ? copy.show_conversations : copy.hide_conversations;
+        const chevron = historyCollapsed ? 'M10 7l5 5-5 5' : 'M14 7l-5 5 5 5';
+
+        historyToggleButtons.forEach((button) => {
+            button.setAttribute('aria-expanded', String(!historyCollapsed));
+            button.setAttribute('aria-label', label);
+            button.title = label;
+            button.querySelector('[data-history-chevron]')?.setAttribute('d', chevron);
+        });
+
+        historyExpandToggle.classList.toggle('hidden', !historyCollapsed);
+        historyExpandToggle.classList.toggle('lg:inline-flex', historyCollapsed);
+    }
+
+    function setHistoryCollapsed(collapsed) {
+        historyCollapsed = collapsed;
+        updateHistoryVisibility();
+    }
+
+    function showChat(show) {
+        isChatShowing = show;
+        updateHistoryVisibility();
         chatPanel.classList.toggle('hidden', !show);
         chatPanel.classList.toggle('flex', show);
         chatPanel.classList.toggle('lg:flex', true);
@@ -377,24 +464,141 @@ function initializeAgentChat(root) {
         }
 
         for (const conversation of state.conversations) {
-            const button = element('button', 'flex w-full items-center gap-3 rounded-xl border px-3 py-3 text-left transition', '');
+            const row = element('div', 'group relative rounded-xl border p-1 transition');
             const selected = state.conversation?.id === conversation.id;
-            button.classList.add(...(selected
+            row.classList.add(...(selected
                 ? ['border-indigo-200', 'bg-indigo-50', 'dark:border-indigo-500/40', 'dark:bg-indigo-500/10']
                 : ['border-transparent', 'hover:bg-gray-100', 'dark:hover:bg-gray-700/60']));
-            button.type = 'button';
-            button.setAttribute('aria-current', selected ? 'true' : 'false');
-            button.append(element('span', 'flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-gray-100 text-indigo-500 dark:bg-gray-700 dark:text-indigo-300', '✦'));
+            const openButton = element('button', 'flex w-full min-w-0 items-center gap-3 rounded-lg py-2 pl-2 pr-16 text-left transition sm:pr-2 sm:group-hover:pr-16 sm:group-focus-within:pr-16', '');
+            openButton.type = 'button';
+            openButton.setAttribute('aria-current', selected ? 'true' : 'false');
+            openButton.setAttribute('data-conversation-open', '');
+            openButton.append(element('span', 'flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-gray-100 text-indigo-500 dark:bg-gray-700 dark:text-indigo-300', '✦'));
 
             const details = element('span', 'min-w-0 flex-1', '');
             details.append(element('span', 'block truncate text-sm font-medium text-gray-800 dark:text-gray-100', conversation.title || copy.new_conversation_title));
-            details.append(element('span', 'mt-1 block text-xs text-gray-500 dark:text-gray-400', formatDate(conversation.updated_at, copy.history_saved)));
-            button.append(details);
-            button.addEventListener('click', () => void openConversation(conversation));
-            historyList.append(button);
+            details.append(element('span', 'mt-1 block text-xs text-gray-500 dark:text-gray-400', formatRelativeDate(conversation.last_message_at || conversation.updated_at, copy.history_saved)));
+            openButton.append(details);
+            openButton.addEventListener('click', () => void openConversation(conversation));
+            row.append(openButton);
+
+            const actions = element('span', 'absolute right-2 top-1/2 z-10 flex -translate-y-1/2 items-center gap-1 rounded-lg bg-white dark:bg-gray-800');
+            const canHover = window.matchMedia('(hover: hover)').matches;
+
+            if (canHover) actions.classList.add('pointer-events-none', 'opacity-0', 'transition-opacity', 'group-hover:pointer-events-auto', 'group-hover:opacity-100', 'group-focus-within:pointer-events-auto', 'group-focus-within:opacity-100');
+
+            const renameButton = createIconButton(copy.conversation_rename, 'flex h-8 w-8 items-center justify-center rounded-lg text-gray-500 hover:bg-gray-100 hover:text-indigo-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:text-gray-300 dark:hover:bg-gray-700 dark:hover:text-indigo-300', 'M12 20h9 M16.5 3.5a2.12 2.12 0 0 1 3 3L8 18l-4 1 1-4Z');
+            const deleteButton = createIconButton(copy.conversation_delete, 'flex h-8 w-8 items-center justify-center rounded-lg text-gray-500 hover:bg-red-50 hover:text-red-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500 dark:text-gray-300 dark:hover:bg-red-950/40 dark:hover:text-red-300', 'M3 6h18 M8 6V4h8v2 M19 6l-1 14H6L5 6 M10 11v5 M14 11v5');
+
+            renameButton.addEventListener('click', () => openConversationDialog('rename', conversation, renameButton));
+            deleteButton.addEventListener('click', () => openConversationDialog('delete', conversation, deleteButton));
+            actions.append(renameButton, deleteButton);
+            row.append(actions);
+            historyList.append(row);
         }
 
         historyMore.classList.toggle('hidden', !state.hasMoreConversations);
+    }
+
+    function openConversationDialog(action, conversation, returnFocus) {
+        dialogAction = action;
+        dialogConversation = conversation;
+        dialogReturnFocus = returnFocus;
+        dialogError.hidden = true;
+        dialogError.textContent = '';
+
+        const isRenaming = action === 'rename';
+        dialogTitle.textContent = isRenaming ? copy.conversation_rename_title : copy.conversation_delete_title;
+        dialogDescription.textContent = isRenaming ? copy.conversation_rename_help : copy.conversation_delete_help;
+        dialogNameField.hidden = !isRenaming;
+        dialogInput.required = isRenaming;
+        dialogInput.value = conversation.title || '';
+        dialogConfirm.textContent = isRenaming ? copy.conversation_save : copy.conversation_delete_confirm;
+        dialogConfirm.classList.toggle('bg-indigo-600', isRenaming);
+        dialogConfirm.classList.toggle('hover:bg-indigo-500', isRenaming);
+        dialogConfirm.classList.toggle('bg-red-600', !isRenaming);
+        dialogConfirm.classList.toggle('hover:bg-red-500', !isRenaming);
+
+        conversationDialog.showModal();
+        (isRenaming ? dialogInput : dialogConfirm).focus();
+    }
+
+    async function submitConversationDialog(event) {
+        event.preventDefault();
+
+        if (!dialogAction || !dialogConversation || dialogSubmitting) return;
+
+        if (dialogAction === 'rename') {
+            const title = dialogInput.value.trim();
+
+            if (!title) {
+                dialogInput.reportValidity();
+                return;
+            }
+
+            dialogSubmitting = true;
+            dialogConfirm.disabled = true;
+
+            try {
+                const body = await request(replaceId(root.dataset.updateConversationUrl, dialogConversation.id), {
+                    method: 'PATCH',
+                    body: JSON.stringify({ title }),
+                });
+
+                state.conversations = state.conversations.map((conversation) => conversation.id === dialogConversation.id
+                    ? { ...conversation, title: body.data.title }
+                    : conversation);
+
+                if (state.conversation?.id === dialogConversation.id) {
+                    state.conversation.title = body.data.title;
+                    chatTitle.textContent = body.data.title;
+                }
+
+                conversationDialog.close();
+                renderHistory();
+            } catch {
+                dialogSubmitting = false;
+                dialogConfirm.disabled = false;
+                dialogError.textContent = copy.conversation_rename_failed;
+                dialogError.hidden = false;
+            }
+
+            return;
+        }
+
+        dialogSubmitting = true;
+        dialogConfirm.disabled = true;
+
+        try {
+            const deletedConversationId = dialogConversation.id;
+
+            await request(replaceId(root.dataset.deleteConversationUrl, deletedConversationId), { method: 'DELETE' });
+            state.conversations = state.conversations.filter((conversation) => conversation.id !== deletedConversationId);
+
+            if (state.conversation?.id === deletedConversationId) {
+                state.conversation = { id: crypto.randomUUID().replaceAll('-', ''), title: copy.new_conversation_title };
+                state.isNew = true;
+                state.messages = [];
+                state.messagePage = 1;
+                state.hasOlderMessages = false;
+                state.isLoadingOlder = false;
+                state.pending = null;
+                chatTitle.textContent = copy.new_conversation_title;
+                input.value = '';
+                input.style.height = '';
+                setError();
+                renderMessages();
+                showChat(false);
+            }
+
+            conversationDialog.close();
+            renderHistory();
+        } catch {
+            dialogSubmitting = false;
+            dialogConfirm.disabled = false;
+            dialogError.textContent = copy.conversation_delete_failed;
+            dialogError.hidden = false;
+        }
     }
 
     function appendMessage(message) {
@@ -627,7 +831,16 @@ function initializeAgentChat(root) {
         }
     }
 
-    root.querySelectorAll('[data-new-chat], [data-new-chat-secondary]').forEach((button) => button.addEventListener('click', newConversation));
+    root.querySelector('[data-new-chat]').addEventListener('click', newConversation);
+    historyToggleButtons.forEach((button) => button.addEventListener('click', () => {
+        const collapsed = !historyCollapsed;
+
+        setHistoryCollapsed(collapsed);
+        (collapsed ? historyExpandToggle : historyCollapseToggle).focus();
+    }));
+    window.matchMedia('(min-width: 1024px)').addEventListener('change', (event) => {
+        if (!event.matches) setHistoryCollapsed(false);
+    });
     root.querySelector('[data-back-to-history]').addEventListener('click', () => {
         stopVoiceRecognition({ abort: true });
         showChat(false);
@@ -656,6 +869,26 @@ function initializeAgentChat(root) {
             composer.requestSubmit();
         }
     });
+    dialogCancel.addEventListener('click', () => conversationDialog.close());
+    conversationDialog.addEventListener('click', (event) => {
+        if (event.target === conversationDialog) conversationDialog.close();
+    });
+    conversationDialog.addEventListener('close', () => {
+        const focusTarget = dialogReturnFocus;
+
+        dialogAction = null;
+        dialogConversation = null;
+        dialogReturnFocus = null;
+        dialogSubmitting = false;
+        dialogConfirm.disabled = false;
+
+        if (focusTarget?.isConnected) {
+            focusTarget.focus();
+        } else {
+            historyList.focus();
+        }
+    });
+    conversationDialogForm.addEventListener('submit', (event) => void submitConversationDialog(event));
     messagesPanel.addEventListener('scroll', () => {
         const currentScrollTop = messagesPanel.scrollTop;
         const isScrollingUp = currentScrollTop < previousScrollTop;

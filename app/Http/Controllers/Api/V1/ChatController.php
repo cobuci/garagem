@@ -26,7 +26,15 @@ class ChatController extends Controller
 
     public function index(Request $request): JsonResponse
     {
-        return response()->json($this->owned($request)->orderByDesc('updated_at')->orderByDesc('id')->simplePaginate(30, ['id', 'title', 'updated_at']));
+        $conversations = $this->owned($request)
+            ->select(['id', 'title', 'updated_at'])
+            ->withMax('messages as last_message_at', 'created_at')
+            ->orderByDesc('last_message_at')
+            ->orderByDesc('updated_at')
+            ->orderByDesc('id')
+            ->simplePaginate(30);
+
+        return response()->json($conversations);
     }
 
     public function show(Request $request, string $id): JsonResponse
@@ -34,6 +42,28 @@ class ChatController extends Controller
         $conversation = $this->owned($request)->findOrFail($id);
 
         return response()->json($conversation->messages()->orderByDesc('id')->simplePaginate(10, ['id', 'role', 'content']));
+    }
+
+    public function update(Request $request, string $id): JsonResponse
+    {
+        $data = $request->validate(['title' => 'required|string|max:70']);
+        $conversation = $this->owned($request)->findOrFail($id);
+        $conversation->title = trim($data['title']);
+        $conversation->save();
+
+        return response()->json(['data' => ['id' => $conversation->id, 'title' => $conversation->title]]);
+    }
+
+    public function destroy(Request $request, string $id): JsonResponse
+    {
+        $conversation = $this->owned($request)->findOrFail($id);
+
+        $conversation->getConnection()->transaction(function () use ($conversation): void {
+            $conversation->messages()->delete();
+            $conversation->delete();
+        });
+
+        return response()->json(['data' => ['id' => $id]]);
     }
 
     public function send(Request $request, string $id): JsonResponse

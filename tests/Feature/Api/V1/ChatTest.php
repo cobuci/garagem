@@ -100,6 +100,54 @@ it('stores a private exchange once and resumes the conversation', function () {
     $this->postJson($this->url, $this->payload)->assertNotFound();
 });
 
+it('orders conversations by their latest message and returns its timestamp', function () {
+    $user = User::factory()->create();
+    $this->actingAs($user, 'sanctum');
+    $now = now();
+    $mostRecentConversation = Conversation::create([
+        'id'               => 'mostrecentchat0001',
+        'participant_type' => $user->getMorphClass(),
+        'participant_id'   => $user->id,
+        'title'            => 'Mensagem mais recente',
+    ]);
+    $olderConversation = Conversation::create([
+        'id'               => 'oldermessagechat01',
+        'participant_type' => $user->getMorphClass(),
+        'participant_id'   => $user->id,
+        'title'            => 'Mensagem mais antiga',
+    ]);
+    DB::table('agent_conversations')->where('id', $mostRecentConversation->id)->update(['updated_at' => $now->copy()->subDays(10)]);
+    DB::table('agent_conversations')->where('id', $olderConversation->id)->update(['updated_at' => $now]);
+
+    foreach ([
+        [$mostRecentConversation, $now->copy()->subMinutes(5)],
+        [$olderConversation, $now->copy()->subHours(2)],
+    ] as [$conversation, $messageAt]) {
+        ConversationMessage::create([
+            'id'               => (string) Str::uuid7($messageAt),
+            'conversation_id'  => $conversation->id,
+            'participant_type' => $user->getMorphClass(),
+            'participant_id'   => $user->id,
+            'agent'            => GaragemAssistant::class,
+            'role'             => 'assistant',
+            'content'          => $conversation->title,
+            'attachments'      => [],
+            'tool_calls'       => [],
+            'tool_results'     => [],
+            'usage'            => [],
+            'meta'             => [],
+            'created_at'       => $messageAt,
+            'updated_at'       => $messageAt,
+        ]);
+    }
+
+    $this->getJson('/api/v1/chat')
+        ->assertOk()
+        ->assertJsonPath('data.0.id', $mostRecentConversation->id)
+        ->assertJsonPath('data.1.id', $olderConversation->id)
+        ->assertJsonPath('data.0.last_message_at', $now->copy()->subMinutes(5)->format('Y-m-d H:i:s'));
+});
+
 it('loads the latest 10 conversation messages first and older messages on following pages', function () {
     $user = User::factory()->create();
     $this->actingAs($user, 'sanctum');

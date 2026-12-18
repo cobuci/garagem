@@ -33,6 +33,8 @@ Route::middleware('auth')->group(function () {
     Route::get('/agent/conversations', [ChatController::class, 'index'])->name('agent.conversations.index');
     Route::get('/agent/conversations/{id}', [ChatController::class, 'show'])->whereAlphaNumeric('id')->name('agent.conversations.show');
     Route::post('/agent/conversations/{id}', [ChatController::class, 'send'])->where('id', '[A-Za-z0-9]{16,36}')->middleware('throttle:10,1')->name('agent.conversations.send');
+    Route::patch('/agent/conversations/{id}', [ChatController::class, 'update'])->where('id', '[A-Za-z0-9]{16,36}')->name('agent.conversations.update');
+    Route::delete('/agent/conversations/{id}', [ChatController::class, 'destroy'])->where('id', '[A-Za-z0-9]{16,36}')->name('agent.conversations.destroy');
     Route::get('/agent/reports/{reportId}', AgentReportController::class)->whereUuid('reportId')->name('agent.reports.download');
     Route::get('/customers', CustomersIndex::class)->name('customers.index');
     Route::get('/customers/{customer}', CustomersShow::class)->name('customers.show');
