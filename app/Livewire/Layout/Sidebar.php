@@ -13,6 +13,7 @@ use Illuminate\View\View;
 use Livewire\Attributes\Computed;
 use Livewire\Component;
 
+/** @property-read int $pendingMobileSalesCount */
 class Sidebar extends Component
 {
     public function switchUser(int $userId): void
@@ -55,6 +56,7 @@ class Sidebar extends Component
     {
         $user = Auth::user();
 
+        /** @var list<array{title: string, items: list<array{label: string, icon: string, route: string, active: bool, permission: ?string, badge?: int|null}>}> $groups */
         $groups = [
             [
                 'title' => __('sidebar.general'),
@@ -64,6 +66,13 @@ class Sidebar extends Component
                         'icon'       => 'home',
                         'route'      => 'dashboard',
                         'active'     => request()->routeIs('dashboard'),
+                        'permission' => null,
+                    ],
+                    [
+                        'label'      => __('sidebar.agent'),
+                        'icon'       => 'sparkles',
+                        'route'      => 'agent.index',
+                        'active'     => request()->routeIs('agent.*'),
                         'permission' => null,
                     ],
                     [

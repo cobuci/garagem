@@ -1,6 +1,9 @@
 <?php
 
+use App\Http\Controllers\AgentReportController;
+use App\Http\Controllers\Api\V1\ChatController;
 use App\Livewire\Admin\Index as AdminIndex;
+use App\Livewire\Agent\Index as AgentIndex;
 use App\Livewire\Banners\Index as BannersIndex;
 use App\Livewire\Banners\Studio as BannersStudio;
 use App\Livewire\BillsPayable\Index as BillsPayableIndex;
@@ -26,6 +29,11 @@ Route::get('/', Login::class)->middleware('guest')->name('login');
 
 Route::middleware('auth')->group(function () {
     Route::get('/dashboard', Index::class)->name('dashboard');
+    Route::get('/agent', AgentIndex::class)->name('agent.index');
+    Route::get('/agent/conversations', [ChatController::class, 'index'])->name('agent.conversations.index');
+    Route::get('/agent/conversations/{id}', [ChatController::class, 'show'])->whereAlphaNumeric('id')->name('agent.conversations.show');
+    Route::post('/agent/conversations/{id}', [ChatController::class, 'send'])->where('id', '[A-Za-z0-9]{16,36}')->middleware('throttle:10,1')->name('agent.conversations.send');
+    Route::get('/agent/reports/{reportId}', AgentReportController::class)->whereUuid('reportId')->name('agent.reports.download');
     Route::get('/customers', CustomersIndex::class)->name('customers.index');
     Route::get('/customers/{customer}', CustomersShow::class)->name('customers.show');
     Route::get('/products', ProductsIndex::class)->name('products.index');

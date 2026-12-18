@@ -18,6 +18,7 @@ use Throwable;
 
 class ChatController extends Controller
 {
+    /** @return Builder<Conversation> */
     private function owned(Request $request): Builder
     {
         return Conversation::query()->where('participant_type', $request->user()->getMorphClass())->where('participant_id', $request->user()->id);
@@ -32,7 +33,7 @@ class ChatController extends Controller
     {
         $conversation = $this->owned($request)->findOrFail($id);
 
-        return response()->json($conversation->messages()->orderByDesc('id')->simplePaginate(50, ['id', 'role', 'content']));
+        return response()->json($conversation->messages()->orderByDesc('id')->simplePaginate(10, ['id', 'role', 'content']));
     }
 
     public function send(Request $request, string $id): JsonResponse
@@ -59,7 +60,10 @@ class ChatController extends Controller
                     $lastMessageId = $conversation->messages()->orderByDesc('id')->value('id');
 
                     try {
-                        $assistantResponse = GaragemAssistant::make()->continue($id, $user)->prompt($data['content'], timeout: 45);
+                        $agent = GaragemAssistant::make(
+                            allowPdfReports: $request->routeIs('agent.conversations.send'),
+                        );
+                        $assistantResponse = $agent->continue($id, $user)->prompt($data['content'], timeout: 45);
                     } catch (Throwable $error) {
                         $conversation->messages()
                             ->when($lastMessageId, fn (Builder $query) => $query->where('id', '>', $lastMessageId))

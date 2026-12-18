@@ -53,13 +53,14 @@
         <x-notifications />
 
         @auth
-            <div class="flex flex-col lg:flex-row min-h-screen relative">
+            @php($isAgentPage = request()->routeIs('agent.index'))
+            <div class="flex flex-col lg:flex-row relative {{ $isAgentPage ? 'h-dvh overflow-hidden' : 'min-h-screen' }}">
                 <!-- Sidebar -->
                 <livewire:layout.sidebar />
 
                 <!-- Main Content -->
-                <main class="flex-1 min-w-0 lg:ml-64 pt-16 lg:pt-0 min-h-screen bg-gray-50 dark:bg-gray-900 flex flex-col overflow-x-clip">
-                    <div class="flex-1 p-4 lg:p-8 flex flex-col w-full">
+                <main class="flex-1 min-w-0 lg:ml-64 pt-16 lg:pt-0 {{ $isAgentPage ? 'h-dvh min-h-0 overflow-hidden' : 'min-h-screen' }} bg-gray-50 dark:bg-gray-900 flex flex-col overflow-x-clip">
+                    <div class="flex-1 min-w-0 p-4 lg:p-8 flex flex-col w-full {{ $isAgentPage ? 'min-h-0 overflow-hidden' : '' }}">
                         {{ $slot }}
                     </div>
                 </main>

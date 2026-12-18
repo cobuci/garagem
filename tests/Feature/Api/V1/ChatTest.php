@@ -100,7 +100,7 @@ it('stores a private exchange once and resumes the conversation', function () {
     $this->postJson($this->url, $this->payload)->assertNotFound();
 });
 
-it('loads the latest 50 conversation messages first and older messages on the next page', function () {
+it('loads the latest 10 conversation messages first and older messages on following pages', function () {
     $user = User::factory()->create();
     $this->actingAs($user, 'sanctum');
     $conversation = Conversation::create([
@@ -110,7 +110,7 @@ it('loads the latest 50 conversation messages first and older messages on the ne
         'title'            => 'Histórico extenso',
     ]);
 
-    foreach (range(0, 54) as $index) {
+    foreach (range(0, 24) as $index) {
         $messageTime = now()->addSeconds($index);
         ConversationMessage::create([
             'id'               => (string) Str::uuid7($messageTime),
@@ -130,9 +130,11 @@ it('loads the latest 50 conversation messages first and older messages on the ne
 
     $latestPage = $this->getJson($this->url);
     $olderPage = $this->getJson($this->url . '?page=2');
+    $oldestPage = $this->getJson($this->url . '?page=3');
 
-    $latestPage->assertOk()->assertJsonCount(50, 'data')->assertJsonPath('data.0.content', 'Mensagem 54');
-    $olderPage->assertOk()->assertJsonCount(5, 'data')->assertJsonPath('data.0.content', 'Mensagem 4')->assertJsonPath('data.4.content', 'Mensagem 0');
+    $latestPage->assertOk()->assertJsonCount(10, 'data')->assertJsonPath('data.0.content', 'Mensagem 24')->assertJsonPath('data.9.content', 'Mensagem 15');
+    $olderPage->assertOk()->assertJsonCount(10, 'data')->assertJsonPath('data.0.content', 'Mensagem 14')->assertJsonPath('data.9.content', 'Mensagem 5');
+    $oldestPage->assertOk()->assertJsonCount(5, 'data')->assertJsonPath('data.0.content', 'Mensagem 4')->assertJsonPath('data.4.content', 'Mensagem 0');
 });
 
 it('validates input and rolls back unavailable provider turns', function () {

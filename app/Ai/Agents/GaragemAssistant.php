@@ -3,6 +3,7 @@
 namespace App\Ai\Agents;
 
 use App\Ai\Tools\CommercialSummary;
+use App\Ai\Tools\CreateBrandedReportPdf;
 use App\Ai\Tools\CustomerInsights;
 use App\Ai\Tools\ProductInsights;
 use App\Ai\Tools\SalesAnalytics;
@@ -19,6 +20,8 @@ class GaragemAssistant implements Agent, Conversational, HasTools
 {
     use Promptable;
     use RemembersConversations;
+
+    public function __construct(private readonly bool $allowPdfReports = false) {}
 
     public function provider(): string
     {
@@ -41,7 +44,7 @@ class GaragemAssistant implements Agent, Conversational, HasTools
     {
         $today = now()->toDateString();
 
-        return <<<PROMPT
+        $instructions = <<<PROMPT
         You are the read-only business assistant for Garagem. Today is {$today}. Always answer in Brazilian Portuguese.
 
         Identify the requested metric, entity, time range and level of detail. Carry those filters across follow-ups unless the user changes them. Resolve relative dates in the business calendar: current month runs from the first day through today; last month is the previous full calendar month. Pass both inclusive dates to every relevant query. With no period or prior context, use all available history.
@@ -54,10 +57,25 @@ class GaragemAssistant implements Agent, Conversational, HasTools
 
         Lead with the requested answer and supporting facts. Format cents as Brazilian reais, translate status and payment labels, and display dates as DD-MM-YYYY with HH:mm when relevant. Use compact tables only for comparisons and at most two short bold highlights. Omit unrelated metrics, tool names and internal codes. Never invent records or claim to change data.
         PROMPT;
+
+        if (! $this->allowPdfReports) {
+            return $instructions;
+        }
+
+        return $instructions . <<<'PROMPT'
+
+        Create a PDF only when the user explicitly asks for one. First use the relevant business data tools to retrieve the exact records and figures requested. Build a report that follows the user's requested content and structure; the visual identity is consistent, but the report sections and data are not fixed in advance. Use only verified tool results and do not invent or recalculate missing business data. Keep headings and labels in Brazilian Portuguese, and provide all metric and table values as strings. After creating the report, provide a Markdown download link using the exact download_url returned by the PDF tool, and do not alter or fabricate that URL.
+        PROMPT;
     }
 
     public function tools(): iterable
     {
-        return [new CommercialSummary, new SalesAnalytics, new ProductInsights, new CustomerInsights];
+        $tools = [new CommercialSummary, new SalesAnalytics, new ProductInsights, new CustomerInsights];
+
+        if ($this->allowPdfReports) {
+            $tools[] = new CreateBrandedReportPdf;
+        }
+
+        return $tools;
     }
 }

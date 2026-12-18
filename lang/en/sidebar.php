@@ -11,6 +11,7 @@ return [
     'reports_category'   => 'Reports',
     'sales'              => 'Sales',
     'dashboard'          => 'Dashboard',
+    'agent'              => 'AI Agent',
     'pos'                => 'Point of Sale',
     'orders'             => 'Sales History',
     'mobile_sales'       => 'Mobile Sales',

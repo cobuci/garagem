@@ -23,6 +23,7 @@ test('sidebar displays correct menu items for admin', function () {
     Livewire::actingAs($user)
         ->test(Sidebar::class)
         ->assertSee(__('sidebar.dashboard'))
+        ->assertSee(__('sidebar.agent'))
         ->assertSee(__('sidebar.recent_activities'))
         ->assertSee(__('sidebar.customers'))
         ->assertSee(__('sidebar.products'))

@@ -11,6 +11,7 @@ return [
     'reports_category'   => 'Relatórios',
     'sales'              => 'Vendas',
     'dashboard'          => 'Dashboard',
+    'agent'              => 'Agente de IA',
     'pos'                => 'Vender (PDV)',
     'orders'             => 'Histórico de Vendas',
     'mobile_sales'       => 'Vendas Mobile',
