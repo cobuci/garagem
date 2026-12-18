@@ -906,7 +906,8 @@ function initializeAgentChat(root) {
         retry.addEventListener('click', () => void loadHistory().catch(() => {}));
         historyList.replaceChildren(retry);
     });
-    showChat(false);
+    chatTitle.textContent = state.conversation.title;
+    showChat(!window.matchMedia('(min-width: 1024px)').matches);
     renderMessages();
 }
 
